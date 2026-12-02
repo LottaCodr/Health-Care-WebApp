@@ -190,10 +190,10 @@ export default function FertilityFormsTab({
     currentRole,
 }: {
     cycles: IVFCycle[];
-    currentRole: UserRole | null;
+    currentRole: UserRole | "" | null;
 }) {
     const visibleForms = useMemo(
-        () => ALL_FORMS.filter((f) => currentRole && f.allowedRoles.includes(currentRole)),
+        () => ALL_FORMS.filter((f) => Boolean(currentRole) && f.allowedRoles.includes(currentRole as UserRole)),
         [currentRole]
     );
 
