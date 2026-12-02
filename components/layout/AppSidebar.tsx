@@ -10,10 +10,11 @@ import Image from "next/image";
 import { useAuth } from "@/context/auth-provider";
 import { NAV_CONFIG } from "./config";
 import { motion, AnimatePresence } from "framer-motion";
-import { LogOut, ChevronRight, Loader2 } from "lucide-react";
+import { LogOut, ChevronRight, Loader2, Search } from "lucide-react";
 import { useNotifications } from "@/hooks/use-notifications";
 import Link from "next/link";
 import { normalizeUserRole } from "@/lib/roles";
+import { QuickSearchModal } from "./QuickSearchModal";
 
 // ─── Role config ──────────────────────────────────────────────────────────────
 // Keys must match the exact DB values from staffs.role (case-sensitive in Postgres).
@@ -82,7 +83,19 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
     const { unreadCount } = useNotifications();
     const { isMobile, setOpenMobile } = useSidebar();
     const [showLogout, setShowLogout] = useState(false);
+    const [showQuickSearch, setShowQuickSearch] = useState(false);
     const [isOnline, setIsOnline] = useState(true);
+
+    useEffect(() => {
+        const onKeyDown = (e: KeyboardEvent) => {
+            if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+                e.preventDefault();
+                setShowQuickSearch((prev) => !prev);
+            }
+        };
+        window.addEventListener("keydown", onKeyDown);
+        return () => window.removeEventListener("keydown", onKeyDown);
+    }, []);
 
     useEffect(() => {
         setIsOnline(typeof navigator !== "undefined" ? navigator.onLine : true);
@@ -205,6 +218,19 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
                         </button>
                     )}
                 </div>
+
+                {/* Quick Search trigger (Cmd/Ctrl + K) */}
+                <button
+                    type="button"
+                    onClick={() => setShowQuickSearch(true)}
+                    className="w-full flex items-center gap-2 px-3 py-2 mt-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-white/50 hover:text-white/80 transition-all cursor-pointer group"
+                >
+                    <Search size={13} className="shrink-0 text-white/40 group-hover:text-white/70 transition-colors" />
+                    <span className="flex-1 text-left text-[11px] font-medium truncate">Quick Search…</span>
+                    <kbd className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded-md bg-white/[0.06] text-white/45 border border-white/10">
+                        ⌘K
+                    </kbd>
+                </button>
             </SidebarHeader>
 
             {/* ── Divider ── */}
@@ -294,6 +320,13 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
                     )}
                 </AnimatePresence>
             </SidebarFooter>
+
+            <QuickSearchModal
+                open={showQuickSearch}
+                onClose={() => setShowQuickSearch(false)}
+                userRole={userRole ?? ""}
+                onNavigate={handleNavigate}
+            />
         </Sidebar>
     );
 }
