@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
 import {
     Sidebar, SidebarContent, SidebarHeader,
@@ -19,14 +19,59 @@ import { normalizeUserRole } from "@/lib/roles";
 // Keys must match the exact DB values from staffs.role (case-sensitive in Postgres).
 // The normaliseRole() helper below handles case variations from the auth context.
 
-const ROLE_CONFIG: Record<string, { accent: string; gradient: string; label: string }> = {
-    Doctor: { accent: "text-red-400", gradient: "from-red-500     to-red-700", label: "Doctor" },
-    Nurse: { accent: "text-teal-400", gradient: "from-teal-500    to-teal-700", label: "Nurse" },
-    Pharmacist: { accent: "text-violet-400", gradient: "from-violet-500  to-violet-700", label: "Pharmacist" },
-    LabTechnician: { accent: "text-indigo-400", gradient: "from-indigo-500  to-indigo-700", label: "Lab Scientist" },
-    FrontDesk: { accent: "text-blue-400", gradient: "from-blue-500    to-blue-700", label: "Front Desk" },
-    Admin: { accent: "text-amber-400", gradient: "from-amber-500   to-amber-700", label: "Administrator" },
-    Radiologist: { accent: "text-fuchsia-400", gradient: "from-fuchsia-500 to-fuchsia-700", label: "Radiologist" },
+const ROLE_CONFIG: Record<
+    string,
+    { accent: string; gradient: string; bar: string; tint: string; label: string }
+> = {
+    Doctor: {
+        accent: "text-red-400",
+        gradient: "from-red-500     to-red-700",
+        bar: "bg-red-400",
+        tint: "bg-red-500/[0.12] border-red-400/20",
+        label: "Doctor",
+    },
+    Nurse: {
+        accent: "text-teal-400",
+        gradient: "from-teal-500    to-teal-700",
+        bar: "bg-teal-400",
+        tint: "bg-teal-500/[0.12] border-teal-400/20",
+        label: "Nurse",
+    },
+    Pharmacist: {
+        accent: "text-violet-400",
+        gradient: "from-violet-500  to-violet-700",
+        bar: "bg-violet-400",
+        tint: "bg-violet-500/[0.12] border-violet-400/20",
+        label: "Pharmacist",
+    },
+    LabTechnician: {
+        accent: "text-indigo-400",
+        gradient: "from-indigo-500  to-indigo-700",
+        bar: "bg-indigo-400",
+        tint: "bg-indigo-500/[0.12] border-indigo-400/20",
+        label: "Lab Scientist",
+    },
+    FrontDesk: {
+        accent: "text-blue-400",
+        gradient: "from-blue-500    to-blue-700",
+        bar: "bg-blue-400",
+        tint: "bg-blue-500/[0.12] border-blue-400/20",
+        label: "Front Desk",
+    },
+    Admin: {
+        accent: "text-amber-400",
+        gradient: "from-amber-500   to-amber-700",
+        bar: "bg-amber-400",
+        tint: "bg-amber-500/[0.12] border-amber-400/20",
+        label: "Administrator",
+    },
+    Radiologist: {
+        accent: "text-fuchsia-400",
+        gradient: "from-fuchsia-500 to-fuchsia-700",
+        bar: "bg-fuchsia-400",
+        tint: "bg-fuchsia-500/[0.12] border-fuchsia-400/20",
+        label: "Radiologist",
+    },
 };
 
 // ─── Component ────────────────────────────────────────────────────────────────
@@ -37,6 +82,24 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
     const { unreadCount } = useNotifications();
     const { isMobile, setOpenMobile } = useSidebar();
     const [showLogout, setShowLogout] = useState(false);
+    const [isOnline, setIsOnline] = useState(true);
+
+    useEffect(() => {
+        setIsOnline(typeof navigator !== "undefined" ? navigator.onLine : true);
+        const onOnline = () => setIsOnline(true);
+        const onOffline = () => setIsOnline(false);
+        window.addEventListener("online", onOnline);
+        window.addEventListener("offline", onOffline);
+        return () => {
+            window.removeEventListener("online", onOnline);
+            window.removeEventListener("offline", onOffline);
+        };
+    }, []);
+
+    const handleOpenNotifications = () => {
+        if (isMobile) setOpenMobile(false);
+        window.dispatchEvent(new CustomEvent("open-notifications"));
+    };
 
     const userRole = normalizeUserRole(user?.role);
     const nav = userRole ? NAV_CONFIG[userRole] : null;
@@ -88,7 +151,13 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
                                             className="w-full h-full object-cover"
                                         />
                                     </div>
-                                    <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-green-400 border-2 border-[#0a1628]" />
+                                    <span
+                                        title={isOnline ? "Online" : "Offline — changes will sync when reconnected"}
+                                        aria-label={isOnline ? "Online" : "Offline"}
+                                        className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-[#0a1628] transition-colors ${
+                                            isOnline ? "bg-green-400" : "bg-amber-400 animate-pulse"
+                                        }`}
+                                    />
                                 </div>
 
                                 {/* Text */}
@@ -126,9 +195,14 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
                         {roleCfg.label}
                     </p>
                     {unreadCount > 0 && (
-                        <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-red-500/20 text-red-400 border border-red-500/20">
+                        <button
+                            type="button"
+                            onClick={handleOpenNotifications}
+                            title="Open notifications"
+                            className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-red-500/20 hover:bg-red-500/35 text-red-400 border border-red-500/25 transition-colors cursor-pointer"
+                        >
                             {unreadCount} new
-                        </span>
+                        </button>
                     )}
                 </div>
             </SidebarHeader>
@@ -146,6 +220,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
                             key={item.url}
                             item={item}
                             isActive={isItemActive(item.url)}
+                            roleCfg={roleCfg}
                             onNavigate={handleNavigate}
                         />
                     ))}
@@ -157,6 +232,7 @@ export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
                             key={item.url}
                             item={item}
                             isActive={isItemActive(item.url)}
+                            roleCfg={roleCfg}
                             onNavigate={handleNavigate}
                         />
                     ))}
@@ -238,10 +314,11 @@ function NavSection({ label, children }: { label: string; children: React.ReactN
 // ─── Nav item ─────────────────────────────────────────────────────────────────
 
 function NavItem({
-    item, isActive, onNavigate,
+    item, isActive, roleCfg, onNavigate,
 }: {
     item: { icon: React.ElementType; title: string; url: string; badge?: number };
     isActive: boolean;
+    roleCfg: { accent: string; bar: string; tint: string };
     onNavigate: () => void;
 }) {
     const Icon = item.icon;
@@ -257,19 +334,19 @@ function NavItem({
                 {isActive && (
                     <motion.div
                         layoutId="sidebar-active-bg"
-                        className="absolute inset-0 bg-white/[0.08] rounded-xl border border-white/10"
+                        className={`absolute inset-0 rounded-xl border ${roleCfg.tint}`}
                         transition={{ type: "spring", stiffness: 500, damping: 35 }}
                     />
                 )}
                 {isActive && (
                     <motion.div
                         layoutId="sidebar-accent-bar"
-                        className="absolute left-0 top-1/2 -translate-y-1/2 w-0.5 h-4 bg-blue-400 rounded-full"
+                        className={`absolute left-0 top-1/2 -translate-y-1/2 w-0.5 h-4 rounded-full ${roleCfg.bar}`}
                         transition={{ type: "spring", stiffness: 500, damping: 35 }}
                     />
                 )}
 
-                <Icon size={16} className={`relative shrink-0 transition-colors ${isActive ? "text-blue-400" : "text-white/40"}`} />
+                <Icon size={16} className={`relative shrink-0 transition-colors ${isActive ? roleCfg.accent : "text-white/40"}`} />
                 <span className="relative flex-1 text-left tracking-tight">{item.title}</span>
 
                 {item.badge != null && item.badge > 0 && (

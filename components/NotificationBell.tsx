@@ -34,7 +34,20 @@ export default function NotificationBell() {
     const [open, setOpen] = useState(false);
     const ref             = useRef<HTMLDivElement>(null);
 
-    // Close on outside click or Escape.
+    // Close on outside click or Escape, and allow external triggers (e.g. sidebar badge) to open.
+    useEffect(() => {
+        const handlePointerDown = (event: MouseEvent) => {
+            if (ref.current && !ref.current.contains(event.target as Node)) setOpen(false);
+        };
+        const handleOpenEvent = () => setOpen(true);
+        window.addEventListener("open-notifications", handleOpenEvent);
+        document.addEventListener("mousedown", handlePointerDown);
+        return () => {
+            window.removeEventListener("open-notifications", handleOpenEvent);
+            document.removeEventListener("mousedown", handlePointerDown);
+        };
+    }, []);
+
     useEffect(() => {
         const handlePointerDown = (event: MouseEvent) => {
             if (ref.current && !ref.current.contains(event.target as Node)) setOpen(false);

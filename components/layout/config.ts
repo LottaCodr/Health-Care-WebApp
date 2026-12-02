@@ -28,6 +28,8 @@ import {
     Building2,
     FolderOpen,
     Dna,
+    FileText,
+    BookOpen,
 } from "lucide-react";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -95,8 +97,8 @@ export const NAV_CONFIG: Record<string, NavConfig> = {
         main: [
             { title: "Dashboard", url: "/lab-tech/dashboard", icon: LayoutDashboard },
             { title: "Requests", url: "/lab-tech/requests", icon: FlaskConical },
-            { title: "Reports", url: "/lab-tech/reports", icon: Microscope },
-            { title: "Test Catalog", url: "/lab-tech/catalog", icon: Microscope },
+            { title: "Reports", url: "/lab-tech/reports", icon: FileText },
+            { title: "Test Catalog", url: "/lab-tech/catalog", icon: BookOpen },
             { title: "Specimens", url: "/lab-tech/specimens", icon: TestTube2 },
             { title: "Fertility Clinic", url: "/lab-tech/ivf", icon: Dna },
         ],
