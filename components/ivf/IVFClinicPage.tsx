@@ -10,6 +10,7 @@ import {
     Clock3,
     Dna,
     Droplets,
+    FileText,
     HeartPulse,
     Layers3,
     LockKeyhole,
@@ -56,6 +57,7 @@ import { normalizeUserRole } from "@/lib/roles";
 import { displayHospitalNumber } from "@/lib/hospital-number";
 import { Facility, UserRole } from "@/types/models";
 import type { IVFCryoInventory, IVFCycle, IVFEmbryo, IVFOocyteRetrieval, IVFMonitoringVisit, IVFPatientSearchResult, IVFSemenSample, IVFWitness } from "@/types/ivf";
+import FertilityFormsTab from "./FertilityFormsTab";
 
 const ALLOWED_ROLES = [UserRole.Admin, UserRole.FrontDesk, UserRole.Doctor, UserRole.Nurse, UserRole.LabTechnician];
 
@@ -140,7 +142,7 @@ export default function IVFClinicPage() {
     const { data: workspace, isLoading: workspaceLoading, error: workspaceError } = useIVFWorkspace(ivfFacility?.id);
     const { data: witnesses = [] } = useIVFWitnesses(ivfFacility?.id);
     const createCycle = useCreateIVFCycle();
-    const [activeTab, setActiveTab] = useState<"overview" | "cycles" | "andrology" | "embryology" | "cryobank">("overview");
+    const [activeTab, setActiveTab] = useState<"overview" | "cycles" | "forms" | "andrology" | "embryology" | "cryobank">("overview");
     const [cycleSearch, setCycleSearch] = useState("");
     const [newCycleOpen, setNewCycleOpen] = useState(false);
     const [selectedCycle, setSelectedCycle] = useState<IVFCycle | null>(null);
@@ -172,9 +174,9 @@ export default function IVFClinicPage() {
                 <div className="absolute -right-12 -top-20 h-56 w-56 rounded-full bg-teal-100/60 blur-3xl" aria-hidden="true" />
                 <div className="relative flex flex-col gap-5 xl:flex-row xl:items-end xl:justify-between">
                     <div className="min-w-0">
-                        <div className="mb-3 flex flex-wrap items-center gap-2 text-[10px] font-black uppercase tracking-[0.18em] text-teal-700"><Dna size={14} /> Nile Valley · specialist clinic</div>
-                        <h1 className="text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">IVF & Reproductive Medicine</h1>
-                        <p className="mt-1.5 max-w-2xl text-xs leading-relaxed text-gray-500 sm:text-sm">A cycle-aware workspace for patient identity, stimulation, andrology, embryology and cryostorage. General hospital history stays connected without flattening the IVF workflow.</p>
+                        <div className="mb-3 flex flex-wrap items-center gap-2 text-[10px] font-black uppercase tracking-[0.18em] text-teal-700"><Dna size={14} /> Nile Valley · Fertility Clinic</div>
+                        <h1 className="text-2xl font-black tracking-tight text-slate-950 sm:text-3xl">Fertility Clinic</h1>
+                        <p className="mt-1.5 max-w-2xl text-xs leading-relaxed text-gray-500 sm:text-sm">A cycle-aware workspace for patient identity, clinical forms, stimulation protocols, andrology, embryology and cryostorage.</p>
                         <div className="mt-4 flex flex-wrap items-center gap-2">
                             <span className="inline-flex items-center gap-1.5 rounded-full border border-teal-100 bg-teal-50 px-2.5 py-1 text-[10px] font-bold text-teal-800"><CircleDot size={11} className="fill-teal-500 text-teal-500" /> {ivfFacility?.name ?? "Clinic not configured"}</span>
                             {ivfFacility?.parent_facility_id && <span className="text-[11px] text-gray-400">inside Nile Valley Hospital</span>}
@@ -190,10 +192,10 @@ export default function IVFClinicPage() {
             {!ivfFacility && <SetupNotice facilities={facilities} />}
             {workspaceError && ivfFacility && <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900"><strong>IVF data is not available yet.</strong> Apply the IVF clinic migration before entering clinical data. The workspace is intentionally empty until the database is ready.</div>}
 
-            <nav className="scrollbar-hide flex gap-1 overflow-x-auto rounded-2xl border border-gray-100 bg-white p-1.5 shadow-sm" aria-label="IVF clinic sections">
-                {(["overview", "cycles", "andrology", "embryology", "cryobank"] as const).map((tab) => {
-                    const labels = { overview: "Today", cycles: "Cycles", andrology: "Andrology", embryology: "Embryology", cryobank: "Cryobank" };
-                    const icons = { overview: HeartPulse, cycles: Layers3, andrology: TestTube2, embryology: Sparkles, cryobank: Snowflake };
+            <nav className="scrollbar-hide flex gap-1 overflow-x-auto rounded-2xl border border-gray-100 bg-white p-1.5 shadow-sm" aria-label="Fertility clinic sections">
+                {(["overview", "cycles", "forms", "andrology", "embryology", "cryobank"] as const).map((tab) => {
+                    const labels = { overview: "Today", cycles: "Cycles", forms: "Clinical Forms", andrology: "Andrology", embryology: "Embryology", cryobank: "Cryobank" };
+                    const icons = { overview: HeartPulse, cycles: Layers3, forms: FileText, andrology: TestTube2, embryology: Sparkles, cryobank: Snowflake };
                     const Icon = icons[tab];
                     return <button key={tab} type="button" onClick={() => setActiveTab(tab)} className={`inline-flex min-w-max items-center gap-2 rounded-xl px-3.5 py-2.5 text-xs font-bold transition-colors ${activeTab === tab ? "bg-slate-950 text-white shadow-sm" : "text-gray-500 hover:bg-gray-50 hover:text-gray-800"}`}><Icon size={14} /> {labels[tab]}{tab === "cycles" && <span className={`rounded-full px-1.5 py-0.5 text-[10px] ${activeTab === tab ? "bg-white/15 text-white" : "bg-gray-100 text-gray-500"}`}>{activeCycles.length}</span>}</button>;
                 })}
@@ -201,6 +203,7 @@ export default function IVFClinicPage() {
 
             {activeTab === "overview" && <OverviewTab cycles={cycles} activeCycles={activeCycles} cryo={cryo} attentionCycles={attentionCycles} expiringCryo={expiringCryo} loading={workspaceLoading} onOpenCycle={setSelectedCycle} onRegister={() => setNewCycleOpen(true)} canRegister={canRegisterCycle} />}
             {activeTab === "cycles" && <CyclesTab cycles={filteredCycles} query={cycleSearch} onQueryChange={setCycleSearch} onOpenCycle={setSelectedCycle} loading={workspaceLoading} />}
+            {activeTab === "forms" && <FertilityFormsTab cycles={cycles} currentRole={currentRole} />}
             {activeTab === "andrology" && <WorkstreamTab kind="andrology" cycles={activeCycles} onOpenCycle={setSelectedCycle} />}
             {activeTab === "embryology" && <WorkstreamTab kind="embryology" cycles={activeCycles} onOpenCycle={setSelectedCycle} />}
             {activeTab === "cryobank" && <CryobankTab cryo={cryo} cycles={cycles} facility={ivfFacility} witnesses={witnesses} loading={workspaceLoading} canWrite={canWriteCryobank} />}
