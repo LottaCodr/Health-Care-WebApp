@@ -12,10 +12,16 @@ import { useAppointmentsByDate } from "@/hooks/emr/use-appointments";
 import { LoadingSkeleton, EmptyState, ErrorAlert } from "@/components/emr";
 import {
     Clock, ClipboardList, CheckCircle2, Loader2,
-    ChevronRight, Stethoscope, Activity, FileText,
+    ChevronRight, Stethoscope, Activity, MoreHorizontal,
     Calendar, BedDouble, Baby, RefreshCcw, Send,
-    CalendarClock, Search, Sparkles, ArrowRight, Check, Hash,
+    CalendarClock, Search, ArrowRight,
 } from "lucide-react";
+import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { DashboardHeader } from "@/components/layout/DashboardHeader";
 import { toHospitalISODate, resolvePatientName } from "@/lib/utils/appointment.utils";
 import { displayHospitalNumber, getPatientHospitalNumber } from "@/lib/hospital-number";
@@ -224,10 +230,6 @@ function QueueRow({ patient, index }: { patient: any; index: number }) {
                 </div>
             </div>
             <div className="ml-auto flex items-center gap-1.5 shrink-0">
-                <Link href={`/doctor/health-records/${patient.id}`} title="Open health record"
-                    className="w-8 h-8 rounded-lg border border-gray-200 bg-white flex items-center justify-center text-gray-400 hover:text-gray-700 hover:border-gray-300 transition-colors">
-                    <FileText size={13} />
-                </Link>
                 <Link href={`/doctor/patients/${patient.id}`}
                     className="flex items-center gap-1.5 px-3.5 py-2 bg-red-700 hover:bg-red-800 text-white text-xs font-bold rounded-xl transition-all">
                     <Stethoscope size={12} /> Consult
@@ -285,20 +287,32 @@ function ActiveConsultationRow({ consultation, onComplete, completing }: {
                 </div>
             </div>
             <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
-                <button
-                    onClick={() => onComplete(consultation.id)}
-                    disabled={completing}
-                    title="Mark this consultation as completed"
-                    className="flex items-center gap-1 px-2.5 py-2 rounded-xl border border-green-200 bg-green-50 text-green-700 text-[11px] font-bold hover:bg-green-100 transition-colors disabled:opacity-60">
-                    {completing ? <Loader2 size={12} className="animate-spin" /> : <CheckCircle2 size={12} />}
-                    Complete
-                </button>
-                {consultation.patient_id && (
-                    <Link href={`/doctor/patients/${consultation.patient_id}`}
-                        className="flex items-center gap-1.5 px-3 py-2 bg-red-700 hover:bg-red-800 text-white text-xs font-bold rounded-xl transition-all">
-                        <Stethoscope size={12} /> Continue
-                    </Link>
-                )}
+                <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                        <button
+                            type="button"
+                            disabled={completing}
+                            aria-label={`Actions for ${name}`}
+                            title="Open consultation actions"
+                            className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-gray-200 bg-white text-gray-500 transition-colors hover:border-gray-300 hover:bg-gray-50 disabled:opacity-60">
+                            {completing
+                                ? <Loader2 size={15} className="animate-spin" />
+                                : <MoreHorizontal size={16} />}
+                        </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="w-52">
+                        {consultation.patient_id && (
+                            <DropdownMenuItem asChild>
+                                <Link href={`/doctor/patients/${consultation.patient_id}`} className="w-full gap-2">
+                                    <Stethoscope size={14} /> Continue consultation
+                                </Link>
+                            </DropdownMenuItem>
+                        )}
+                        <DropdownMenuItem disabled={completing} onSelect={() => onComplete(consultation.id)}>
+                            <CheckCircle2 size={14} /> Mark consultation complete
+                        </DropdownMenuItem>
+                    </DropdownMenuContent>
+                </DropdownMenu>
             </div>
         </div>
     );
@@ -379,20 +393,14 @@ function CompletedConsultationRow({ consultation, staffId }: { consultation: any
                 </div>
             </div>
 
-            <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
-                {consultation.patient_id && (
-                    <>
-                        <Link href={`/doctor/health-records/${consultation.patient_id}`} title="Open health record"
-                            className="w-8 h-8 rounded-lg border border-gray-200 bg-white flex items-center justify-center text-gray-400 hover:text-gray-700 hover:border-gray-300 transition-colors">
-                            <FileText size={13} />
-                        </Link>
-                        <Link href={`/doctor/patients/${consultation.patient_id}`}
-                            className="flex items-center gap-1.5 px-3 py-1.5 bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-bold rounded-xl transition-all">
-                            <Stethoscope size={12} /> View Chart
-                        </Link>
-                    </>
-                )}
-            </div>
+            {consultation.patient_id && (
+                <div className="flex items-center gap-1.5 shrink-0">
+                    <Link href={`/doctor/patients/${consultation.patient_id}`}
+                        className="flex items-center gap-1.5 px-3 py-1.5 bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-bold rounded-xl transition-all">
+                        <Stethoscope size={12} /> View Chart
+                    </Link>
+                </div>
+            )}
         </div>
     );
 }
@@ -687,7 +695,7 @@ export default function DoctorDashboard() {
             icon: Calendar,
             chip: "bg-blue-50 text-blue-600",
             ring: "hover:ring-blue-100",
-            href: "/doctor/appointments",
+            href: undefined,
             onClick: undefined,
         },
         {
@@ -718,17 +726,12 @@ export default function DoctorDashboard() {
                 icon={Stethoscope}
                 tone="red"
                 actions={
-                    <div className="flex items-center gap-2">
-                        <button onClick={refreshAll} disabled={anyLoading}
-                            title="Refresh all data"
-                            className="inline-flex h-9 items-center gap-2 rounded-xl border border-gray-200 bg-white px-3 text-xs font-bold text-gray-600 transition-colors hover:bg-gray-50 disabled:opacity-60">
-                            <RefreshCcw size={13} className={anyLoading ? "animate-spin" : ""} />
-                            <span className="hidden sm:inline">{anyLoading ? "Syncing…" : "Refresh"}</span>
-                        </button>
-                        <Link href="/doctor/appointments" className="inline-flex h-9 items-center gap-2 rounded-xl bg-red-700 px-3 text-xs font-bold text-white transition-colors hover:bg-red-800">
-                            <Calendar size={13} /> My schedule
-                        </Link>
-                    </div>
+                    <button onClick={refreshAll} disabled={anyLoading}
+                        title="Refresh all data"
+                        className="inline-flex h-9 items-center gap-2 rounded-xl border border-gray-200 bg-white px-3 text-xs font-bold text-gray-600 transition-colors hover:bg-gray-50 disabled:opacity-60">
+                        <RefreshCcw size={13} className={anyLoading ? "animate-spin" : ""} />
+                        <span className="hidden sm:inline">{anyLoading ? "Syncing…" : "Refresh"}</span>
+                    </button>
                 }
             />
 
@@ -921,38 +924,9 @@ export default function DoctorDashboard() {
                     </div>
                 </div>
 
-                {/* Right rail — today's schedule + quick actions */}
-                <div className="space-y-5">
+                {/* Right rail — today's schedule */}
+                <div>
                     <SchedulePanel appointments={myTodayAppointments} loading={todayAppts.isLoading} />
-
-                    {/* Quick actions */}
-                    <div className="bg-gradient-to-br from-red-700 to-rose-800 rounded-3xl p-5 text-white border border-red-600/30 relative overflow-hidden">
-                        <div className="absolute -right-6 -top-6 w-28 h-28 rounded-full bg-white/10 blur-xl" aria-hidden="true" />
-                        <div className="relative">
-                            <div className="flex items-center gap-2 mb-1.5">
-                                <Sparkles size={14} className="text-rose-200" />
-                                <p className="text-xs font-black uppercase tracking-widest text-rose-100">Quick actions</p>
-                            </div>
-                            <p className="text-sm font-bold mb-4">Jump straight into your work</p>
-                            <div className="space-y-2">
-                                <Link href="/doctor/patients"
-                                    className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/10 text-xs font-bold transition-colors">
-                                    <Search size={13} /> Find a patient record
-                                    <ChevronRight size={12} className="ml-auto opacity-60" />
-                                </Link>
-                                <Link href="/doctor/health-records"
-                                    className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/10 text-xs font-bold transition-colors">
-                                    <FileText size={13} /> Health records library
-                                    <ChevronRight size={12} className="ml-auto opacity-60" />
-                                </Link>
-                                <Link href="/doctor/analysis"
-                                    className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/10 text-xs font-bold transition-colors">
-                                    <Activity size={13} /> My performance analytics
-                                    <ChevronRight size={12} className="ml-auto opacity-60" />
-                                </Link>
-                            </div>
-                        </div>
-                    </div>
                 </div>
             </div>
         </div>

@@ -21,8 +21,10 @@ const safeDecode = (s) => {
 
 export function createMockSupabase({ staff, patients, tables = {} }) {
     const requests = [];
-    /** Tables whose reads should be refused — simulates RLS drift / a bad grant. */
+    /** Tables whose reads/writes should be refused — simulates RLS drift / a bad grant. */
     const rejected = new Set();
+    /** Tables refused for every API key except the supplied service-role key. */
+    const rejectedUnlessApiKey = new Map();
     /** Rows for tables that are not `patients`/`staffs` (e.g. audit_logs). */
     const extra = tables;
     const authUsers = staff.map((s) => ({
@@ -221,7 +223,10 @@ export function createMockSupabase({ staff, patients, tables = {} }) {
         if (!rest) return send(404, { message: "not found" });
         const table = rest[1];
 
-        if (rejected.has(table)) {
+        if (rejected.has(table) || (
+            rejectedUnlessApiKey.has(table) &&
+            req.headers.apikey !== rejectedUnlessApiKey.get(table)
+        )) {
             return send(500, { code: "42501", message: `permission denied for table ${table} (row-level security)` });
         }
 
@@ -372,7 +377,11 @@ export function createMockSupabase({ staff, patients, tables = {} }) {
             }
         },
         rejectTable: (table) => rejected.add(table),
-        allowTable: (table) => rejected.delete(table),
+        rejectTableUnlessApiKey: (table, apiKey) => rejectedUnlessApiKey.set(table, apiKey),
+        allowTable: (table) => {
+            rejected.delete(table);
+            rejectedUnlessApiKey.delete(table);
+        },
         restCalls: () => requests.filter((r) => r.path.startsWith("/rest/v1/")).length,
         payloadBytes: () => requests.reduce((sum, r) => sum + (r.responseBytes ?? 0), 0),
         start(port = 0) {
