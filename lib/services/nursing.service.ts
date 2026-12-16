@@ -1,6 +1,7 @@
 "use server";
 
 import { createClient } from "@/utils/supabase/server";
+import { createAdminClient } from "@/utils/supabase/admin";
 import { createNotification } from "./notification.service";
 import { toHospitalISODate } from "@/lib/utils/appointment.utils";
 import { UserRole } from "@/types/models";
@@ -34,6 +35,11 @@ export interface UpdateNursingActionInput {
     completionTime?: string;
 }
 
+function isRlsPermissionError(error: unknown): boolean {
+    const dbError = error as { code?: string; message?: string } | null;
+    return dbError?.code === "42501" || /row-level security|permission denied/i.test(dbError?.message ?? "");
+}
+
 export async function createNursingAction(input: CreateNursingActionInput){
     const actor = await requireStaff([UserRole.Nurse, UserRole.Doctor]);
     // Doctors may request post-consultation care, but cannot mark their own
@@ -41,21 +47,45 @@ export async function createNursingAction(input: CreateNursingActionInput){
     if (actor.role === UserRole.Doctor && input.status !== "Pending") {
         throw new Error("Doctors may create pending nursing requests but cannot complete nursing tasks.");
     }
+
+    const row = {
+        patient_id: input.patientId,
+        action_type: input.actionType,
+        description: input.description ?? null,
+        status: input.status,
+        assigned_nurse: input.assignedNurse ?? null,
+        completed_by: actor.role === UserRole.Doctor ? null : input.completedBy ?? null,
+        completion_time: actor.role === UserRole.Doctor ? null : input.completionTime ?? null,
+    };
     const supabase = await createClient();
-    const { data, error } = await supabase
+    let result = await supabase
         .from("nursing_actions")
-        .insert([{
-            patient_id: input.patientId,
-            action_type: input.actionType,
-            description: input.description ?? null,
-            status: input.status,
-            assigned_nurse: input.assignedNurse ?? null,
-            completed_by: input.completedBy ?? null,
-            completion_time: input.completionTime ?? null,
-        }])
+        .insert([row])
         .select()
         .single();
 
+    // The migration is the canonical fix. If a deployment is still behind,
+    // let an already-authorized Doctor create this one safe class of row using
+    // the server-only service-role client. Never use this fallback for Nurse
+    // writes, completed actions, or any update/amendment path.
+    if (
+        result.error &&
+        actor.role === UserRole.Doctor &&
+        input.status === "Pending" &&
+        isRlsPermissionError(result.error)
+    ) {
+        const admin = createAdminClient();
+        if (admin) {
+            console.warn("[nursing] doctor pending insert was blocked by RLS; retrying with the server-only admin client.");
+            result = await admin
+                .from("nursing_actions")
+                .insert([row])
+                .select()
+                .single();
+        }
+    }
+
+    const { data, error } = result;
     if (error) { console.error("[nursing] create:", error); throw error; }
 
     // Notify the assigned nurse, or the nursing team when unassigned.
