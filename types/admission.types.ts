@@ -1,6 +1,6 @@
 // ─── Admission domain types ───────────────────────────────────────────────────
 
-export type AdmissionStatus  = "pending"  | "active" | "discharged";
+export type AdmissionStatus  = "pending"  | "active" | "discharged" | "cancelled";
 export type AdmissionType    = "ward"     | "surgical" | "icu" | "maternity";
 export type AdmissionUrgency = "routine"  | "urgent"  | "emergency";
 

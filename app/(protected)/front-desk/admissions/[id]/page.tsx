@@ -196,7 +196,7 @@ export default function AdmissionDetailPage() {
     const current = active ?? admissions[0];
     const patient = current.patients;
     const age     = calcAge(patient?.birth_date);
-    const waited  = timeWaiting(current.admitted_at);
+    const waited  = current.status === "active" ? timeWaiting(current.admitted_at) : null;
     const typeConfig   = ADMISSION_TYPE_CONFIG[current.admission_type as keyof typeof ADMISSION_TYPE_CONFIG] ?? ADMISSION_TYPE_CONFIG.ward;
     const urgencyConfig= URGENCY_CONFIG[current.urgency as keyof typeof URGENCY_CONFIG] ?? URGENCY_CONFIG.routine;
     const hasWard      = !!current.ward_name;
@@ -256,6 +256,11 @@ export default function AdmissionDetailPage() {
                                     <Clock size={10} /> Awaiting Bed
                                 </span>
                             )}
+                            {current.status === "cancelled" && (
+                                <span className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1 rounded-full bg-gray-50 text-gray-600 border border-gray-200">
+                                    Cancelled
+                                </span>
+                            )}
                             {hasWard && (
                                 <span className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1 rounded-full bg-green-50 text-green-700 border border-green-200">
                                     <MapPin size={10} /> {current.ward_name}{current.bed_number ? ` · ${current.bed_number}` : ""}
@@ -273,7 +278,7 @@ export default function AdmissionDetailPage() {
                         <ClipboardList size={15} className="text-indigo-600" />
                     </div>
                     <div>
-                        <p className="text-sm font-bold text-gray-800">Current Admission</p>
+                        <p className="text-sm font-bold text-gray-800">{current.status === "active" ? "Current Admission" : "Admission Record"}</p>
                         {waited && <p className="text-xs text-amber-600 font-medium">Waiting {waited}</p>}
                     </div>
                     <div className="ml-auto">
