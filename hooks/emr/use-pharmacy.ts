@@ -4,6 +4,8 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { pharmacyKeys, patientKeys, paymentKeys } from "../query-keys";
 import * as PH from "@/lib/services/pharmacy.service";
 import type { Prescription, DrugInventoryItem } from "@/types/models";
+import type { SaveMedicationOrdersInput } from "@/lib/utils/medication-fulfillment";
+import { unwrapResult } from "@/lib/utils/service-result";
 
 const LIST_STALE = 30_000;
 const CATALOG_STALE = 5 * 60_000;  // drug catalog changes rarely
@@ -56,6 +58,43 @@ export function usePrescription(id: string) {
 }
 
 // ─── Prescription Mutations ───────────────────────────────────────────────────
+
+export function useSaveMedicationOrders() {
+    const qc = useQueryClient();
+    return useMutation({
+        mutationFn: async (input: SaveMedicationOrdersInput) => unwrapResult(await PH.saveMedicationOrders(input)),
+        onSuccess: (rows, input) => {
+            rows.forEach((row) => qc.setQueryData(pharmacyKeys.prescription(row.id), row));
+            qc.invalidateQueries({ queryKey: pharmacyKeys.prescriptionsByPatient(input.patientId) });
+            qc.invalidateQueries({ queryKey: pharmacyKeys.prescriptionsPending() });
+            qc.invalidateQueries({ queryKey: pharmacyKeys.prescriptionsCompletedToday() });
+            qc.invalidateQueries({ queryKey: pharmacyKeys.inventory() });
+            qc.invalidateQueries({ queryKey: pharmacyKeys.dispensing(input.patientId) });
+            qc.invalidateQueries({ queryKey: paymentKeys.all() });
+            qc.invalidateQueries({ queryKey: patientKeys.lists() });
+        },
+    });
+}
+
+export function useDispenseMedicationOrder() {
+    const qc = useQueryClient();
+    return useMutation({
+        mutationFn: async (input: PH.DispenseMedicationInput) => unwrapResult(await PH.dispenseMedicationOrder(input)),
+        onSuccess: (row) => {
+            qc.setQueryData(pharmacyKeys.prescription(row.id), row);
+            const patientId = row.patient_id ?? row.patientId;
+            if (patientId) {
+                qc.invalidateQueries({ queryKey: pharmacyKeys.prescriptionsByPatient(patientId) });
+                qc.invalidateQueries({ queryKey: pharmacyKeys.dispensing(patientId) });
+            }
+            qc.invalidateQueries({ queryKey: pharmacyKeys.prescriptionsPending() });
+            qc.invalidateQueries({ queryKey: pharmacyKeys.prescriptionsCompletedToday() });
+            qc.invalidateQueries({ queryKey: pharmacyKeys.inventory() });
+            qc.invalidateQueries({ queryKey: paymentKeys.all() });
+            qc.invalidateQueries({ queryKey: patientKeys.lists() });
+        },
+    });
+}
 
 export function useCreatePrescription() {
     const qc = useQueryClient();

@@ -3,107 +3,105 @@
 import { createClient } from "@/utils/supabase/server";
 import { Prescription, DrugInventoryItem } from "@/types/models";
 import { toHospitalISODate } from "@/lib/utils/appointment.utils";
-import { createPayment } from "./payment.service";
-import { createNotification } from "./notification.service";
 import { UserRole } from "@/types/models";
 import { requireStaff } from "./auth-guard";
 import { logAction } from "./audit.service";
+import { createNotification } from "./notification.service";
 import { assertRecordAmendable } from "./record-lock";
+import { isExternalMedication, isPharmacyWork, medicationOrderErrors, medicationRequestedFulfillment, normalizeMedicationOrder, type DoctorMedicationFulfillment, type MedicationOrderInput, type SaveMedicationOrdersInput } from "@/lib/utils/medication-fulfillment";
+import { unwrapResult, type ServiceResult } from "@/lib/utils/service-result";
+import { v5 as uuidv5 } from "uuid";
 
 
 // ─── Prescriptions ────────────────────────────────────────────────────────────
 
-export interface CreatePrescriptionInput {
+export interface CreatePrescriptionInput extends Omit<MedicationOrderInput, "fulfillment"> {
     patientId: string;
-    pharmacistId?: string;
-    drugName: string;
-    dosage: string;
-    duration?: string;
-    price: number;
-    notes?: string;
+    consultationId?: string;
+    /** Legacy callers: true = hospital; explicit false = pharmacist queue; omitted = external. */
     dispensed?: boolean;
+    fulfillment?: DoctorMedicationFulfillment;
+    /** Deprecated: a catalog price is used for hospital stock. External prices are ignored. */
+    price?: number;
+    /** Legacy explicit assignment; new callers can use fulfillment: "pharmacy" instead. */
+    pharmacistId?: string;
 }
 
-export async function createPrescription(
-    input: CreatePrescriptionInput
-): Promise<Prescription> {
-    const actor = await requireStaff([UserRole.Doctor]);
-    const supabase = await createClient();
-    const baseRow = {
-            patient_id: input.patientId,
-            // Who WROTE the line — the amendment window is author-scoped, and
-            // pharmacist_id here means "who should dispense it", not "whose
-            // text this is". Missing column on an older schema is tolerated by
-            // the retry below.
-            created_by: actor.userId,
-            pharmacist_id: input.pharmacistId ?? null,
-            drug_name: input.drugName,
-            dosage: input.dosage,
-            duration: input.duration ?? null,
-            price: input.price,
-            notes: input.notes ?? null,
-            status: "Active",
-            dispensed: input.dispensed ?? false,
-            dispensed_at: input.dispensed ? new Date().toISOString() : null,
-    };
-    const payloadWithoutCreatedBy = { ...baseRow } as Record<string, any>;
-    delete (payloadWithoutCreatedBy as any).created_by;
-    const { data, error } = await supabase
-        .from("prescriptions")
-        .insert([baseRow as any])
-        .select()
-        .single();
-
-    if (error) {
-        // created_by only exists once 20260908_record_amendment_window.sql has
-        // been applied — never let an optional audit column reject a script.
-        if (/created_by/i.test(error.message)) {
-            const retry = await supabase
-                .from("prescriptions")
-                .insert([{ ...payloadWithoutCreatedBy }])
-                .select()
-                .single();
-            if (retry.error) { console.error("[pharmacy] createPrescription (retry):", retry.error); throw retry.error; }
-            return retry.data as unknown as Prescription;
-        }
-        console.error("[pharmacy] createPrescription:", error);
-        throw error;
+function medicationFailure(error: unknown): ServiceResult<never> {
+    const raw = error as { code?: string; message?: string; details?: string; hint?: string } | null;
+    const code = raw?.code ?? null;
+    const message = raw?.message ?? (error instanceof Error ? error.message : "Could not save medication.");
+    if (code === "PGRST202" || /function .*save_medication_orders.*does not exist|could not find.*save_medication_orders/i.test(message)) {
+        return { ok: false, code, message: "Medication fulfillment is not configured. Ask an administrator to apply migration 20261223090000_doctor_medication_fulfillment.sql, then retry." };
     }
+    return { ok: false, code, message: message || "Could not save medication. Please try again." };
+}
 
-    // Notify pharmacy so the queue is picked up immediately.
-    await createNotification({
-        role: "Pharmacist",
-        title: "New Prescription",
-        message: `Prescription for ${input.drugName} (${input.dosage}${input.duration ? ` — ${input.duration}` : ""}) is ready for dispensing.`,
-        type: "info",
-        link: "/pharmacist/dispense",
-    });
+/** One database transaction for a mixed hospital/external/pharmacist order. */
+export async function saveMedicationOrders(input: SaveMedicationOrdersInput): Promise<ServiceResult<Prescription[]>> {
+    try {
+        await requireStaff([UserRole.Doctor]);
+        if (!input || typeof input !== "object") return { ok: false, message: "A patient and medication are required." };
+        if (!input.patientId?.trim()) return { ok: false, message: "A patient is required." };
+        if (!Array.isArray(input.items) || input.items.length === 0) return { ok: false, message: "Add at least one medication." };
+        if (input.items.length > 50) return { ok: false, message: "Save at most 50 medications at once." };
 
-    // ── Billing: when a prescription is dispensed at creation time, create a
-    // pending payment so the front-desk billing queue picks it up immediately.
-    // (PrescriptionDetails.tsx submits `dispensed: true` inline.)
-    if (
-        input.dispensed === true &&
-        input.patientId &&
-        typeof input.price === "number" &&
-        input.price > 0
-    ) {
-        try {
-            await createPayment({
+        if (input.items.some((item) => !item || typeof item !== "object")) return { ok: false, message: "Invalid medication order." };
+        const items = input.items.map((item) => {
+            const normalized = normalizeMedicationOrder(item);
+            if (normalized.fulfillment === "hospital" && normalized.quantity === undefined) normalized.quantity = 1;
+            return normalized;
+        });
+        const errors = items.flatMap((item) => medicationOrderErrors(item));
+        if (errors.length) return { ok: false, message: errors[0] };
+
+        const supabase = await createClient();
+        const { data, error } = await supabase.rpc("save_medication_orders", {
+            p_patient_id: input.patientId,
+            p_consultation_id: input.consultationId ?? null,
+            p_operation_id: input.operationId ?? crypto.randomUUID(),
+            p_items: items,
+        });
+        if (error) return medicationFailure(error);
+        const saved = (data ?? []) as unknown as Prescription[];
+        for (const row of saved) {
+            const mode = medicationRequestedFulfillment(row);
+            await logAction(mode === "external" ? "MEDICATION_PRESCRIBED_EXTERNALLY" : mode === "pharmacy" ? "MEDICATION_SENT_TO_PHARMACY" : "MEDICATION_DISPENSED_BY_DOCTOR", "prescriptions", row.id, {
                 patient_id: input.patientId,
-                amount: input.price,
-                description: `Pharmacy: ${input.drugName}`,
-                category: "pharmacy",
-                status: "pending",
-                processed_by: input.pharmacistId ?? undefined,
-                notes: input.notes ?? undefined,
+                fulfillment: row.fulfillment,
+                inventory_item_id: row.inventory_item_id ?? null,
+                quantity: row.quantity ?? null,
+                request_key: row.request_key ?? null,
             });
-        } catch (payErr) {
-            console.error("[pharmacy] auto-create payment on dispense failed:", payErr);
+            if (mode === "pharmacy" && !row.dispensed) {
+                const link = `/pharmacist/queue/patient/${input.patientId}?tab=prescriptions&order=${row.id}`;
+                // Doctors cannot SELECT Pharmacist notifications under RLS. A stable
+                // UUID plus conflict-ignore makes retries idempotent without exposing them.
+                await createNotification({
+                    id: uuidv5(`medication-pharmacy:${row.id}`, "6ba7b810-9dad-11d1-80b4-00c04fd430c8"),
+                    role: "Pharmacist", title: "New Prescription", type: "info", link,
+                    message: `Prescription for ${row.drug_name ?? "a patient"}${row.dosage ? ` (${row.dosage})` : ""} is ready for dispensing.`,
+                });
+            }
         }
+        return { ok: true, data: saved };
+    } catch (error) {
+        return medicationFailure(error);
     }
+}
 
-    return data as unknown as Prescription;
+/** Compatibility wrapper for older callers. New UI uses saveMedicationOrders directly. */
+export async function createPrescription(input: CreatePrescriptionInput): Promise<Prescription> {
+    const { patientId, consultationId, pharmacistId, price: _price, dispensed, fulfillment, ...item } = input;
+    const result = await saveMedicationOrders({
+        patientId,
+        consultationId,
+        operationId: item.requestKey,
+        items: [{ ...item, fulfillment: fulfillment ?? (dispensed === true ? "hospital" : dispensed === false || pharmacistId ? "pharmacy" : "external") }],
+    });
+    const rows = unwrapResult(result);
+    if (!rows[0]) throw new Error("The medication could not be saved. Please retry.");
+    return rows[0];
 }
 
 export async function getPrescriptionById(id: string): Promise<Prescription | null> {
@@ -135,15 +133,16 @@ export async function listPrescriptionsByPatient(patientId: string): Promise<Pre
 export async function listPendingPrescriptions(): Promise<Prescription[]> {
     await requireStaff();
     const supabase = await createClient();
-    const { data, error } = await supabase
+    const query = () => supabase
         .from("prescriptions")
         .select("*, patients(name, phone, gender, hospital_number)")
         .eq("status", "Active")
         .eq("dispensed", false)
         .order("created_at", { ascending: false });
-
-    if (error) { console.error("[pharmacy] listPending:", error); return []; }
-    return data as unknown as Prescription[];
+    const filtered = await query().or("fulfillment.eq.pharmacy,fulfillment.is.null");
+    const result = filtered.error && (filtered.error.code === "42703" || /fulfillment/i.test(filtered.error.message)) ? await query() : filtered;
+    if (result.error) { console.error("[pharmacy] listPending:", result.error); return []; }
+    return (result.data ?? []).filter((row) => isPharmacyWork(row) && String(row.status ?? "").toLowerCase() === "active") as unknown as Prescription[];
 }
 
 export async function listCompletedPrescriptionsToday(): Promise<Prescription[]> {
@@ -159,98 +158,101 @@ export async function listCompletedPrescriptionsToday(): Promise<Prescription[]>
         .order("dispensed_at", { ascending: false });
 
     if (error) { console.error("[pharmacy] listCompletedToday:", error); return []; }
-    return data as unknown as Prescription[];
+    return (data ?? []).filter((row) => !isExternalMedication(row)) as unknown as Prescription[];
 }
 
 export async function updatePrescription(
     id: string,
     updates: Partial<Prescription>
 ): Promise<Prescription> {
-    // Dispensing (marking dispensed) is done by the pharmacist; doctors edit
-    // their own prescriptions. Both roles are allowed.
     const actor = await requireStaff([UserRole.Doctor, UserRole.Pharmacist]);
+    if (updates.dispensed === true || String(updates.status ?? "").toLowerCase() === "dispensed") {
+        const result = await dispenseMedicationOrder({ id, inventoryItemId: updates.inventory_item_id ?? undefined, quantity: updates.quantity ?? undefined });
+        return unwrapResult(result);
+    }
 
-    // Drug, dose, duration and instructions are the clinical content of the
-    // row and follow the 24-hour amendment window. `dispensed`, `status` and
-    // `price` are workflow/billing columns and stay editable — a prescription
-    // still has to be dispensable a week later.
-    const ctx = await assertRecordAmendable("prescription", id, updates as Record<string, any>, {
-        roles: false,
-        actor,
-    });
-
+    const ctx = await assertRecordAmendable("prescription", id, updates as Record<string, any>, { roles: false, actor });
+    const { fulfillment: _fulfillment, requested_fulfillment: _requested, inventory_item_id: _inventory, quantity: _quantity, dispensed_by: _dispenser, dispensed_at: _date, price: _price, ...clinical } = updates;
     const supabase = await createClient();
     const { data, error } = await supabase
         .from("prescriptions")
-        .update({ ...(updates as Record<string, any>), ...(ctx?.patch ?? {}) })
+        .update({ ...clinical, ...(ctx?.patch ?? {}) })
         .eq("id", id)
         .select()
         .single();
-
     if (error) {
-        if (/amendment window/i.test(error.message)) {
-            throw new Error("LOCKED:window_expired This prescription is past its 24-hour amendment window. Attach a correction note instead.");
-        }
+        if (/amendment window/i.test(error.message)) throw new Error("LOCKED:window_expired This prescription is past its 24-hour amendment window. Attach a correction note instead.");
         console.error("[pharmacy] updatePrescription:", error);
-        throw error;
+        throw new Error(error.message ?? "Could not update the prescription.");
     }
-
-    // ── Billing: create a pending payment when drugs are dispensed ─────────────
-    // This ensures the front-desk billing queue (PaymentSuite pending payments)
-    // reflects pharmacy charges as soon as the pharmacist dispenses.
-    if (
-        updates.dispensed === true &&
-        data?.patient_id &&
-        typeof data.price === "number" &&
-        data.price > 0
-    ) {
-        try {
-            await createPayment({
-                patient_id: data.patient_id,
-                amount: data.price,
-                description: `Pharmacy: ${data.drug_name}`,
-                category: "pharmacy",
-                status: "pending",
-                processed_by: updates.pharmacist_id ?? data.pharmacist_id ?? undefined,
-            });
-        } catch (payErr) {
-            console.error("[pharmacy] auto-create payment on dispense failed:", payErr);
-        }
-    }
-
-    // Dispensing is a Front Desk handoff, but it must not overwrite an
-    // inpatient or closed encounter's status. The desk owns the final discharge.
-    if (updates.dispensed === true && data?.patient_id) {
-        const { data: patient } = await supabase
-            .from("patients")
-            .select("status")
-            .eq("id", data.patient_id)
-            .maybeSingle();
-        const status = String(patient?.status ?? "").toLowerCase();
-        if (patient && status !== "admitted" && status !== "discharged") {
-            await supabase
-                .from("patients")
-                .update({ status: "awaiting-front-desk" })
-                .eq("id", data.patient_id)
-                .eq("status", patient.status);
-        }
-    }
-
     return data as unknown as Prescription;
+}
+
+export interface DispenseMedicationInput { id: string; inventoryItemId?: string; quantity?: number; }
+
+/** Dispense an existing legacy/internal order; the database owns stock and billing. */
+export async function dispenseMedicationOrder(input: DispenseMedicationInput): Promise<ServiceResult<Prescription>> {
+    try {
+        const actor = await requireStaff([UserRole.Doctor, UserRole.Pharmacist]);
+        if (!input || typeof input !== "object" || !input.id?.trim()) return { ok: false, message: "A prescription is required." };
+        if (input.quantity !== undefined && (!Number.isInteger(input.quantity) || input.quantity < 1)) return { ok: false, message: "Quantity must be a whole number of at least 1." };
+        const supabase = await createClient();
+        const { data: current, error: readError } = await supabase.from("prescriptions").select("*").eq("id", input.id).maybeSingle();
+        if (readError) return medicationFailure(readError);
+        if (!current) return { ok: false, message: "Prescription not found." };
+        if (isExternalMedication(current)) return { ok: false, message: "This is an external prescription. It must not be dispensed or billed by the hospital." };
+        if (current.dispensed === true || String(current.status ?? "").toLowerCase() === "dispensed") return { ok: true, data: current as unknown as Prescription };
+
+        const { data, error } = await supabase.from("prescriptions")
+            .update({
+                dispensed: true,
+                status: "Dispensed",
+                dispensed_at: new Date().toISOString(),
+                dispensed_by: actor.userId,
+                ...(input.inventoryItemId ? { inventory_item_id: input.inventoryItemId } : {}),
+                ...(input.quantity !== undefined ? { quantity: input.quantity } : {}),
+            })
+            .eq("id", input.id)
+            .or("dispensed.eq.false,dispensed.is.null")
+            .select()
+            .maybeSingle();
+        if (error) return medicationFailure(error);
+        if (!data) {
+            const retry = await supabase.from("prescriptions").select("*").eq("id", input.id).maybeSingle();
+            if (retry.data?.dispensed === true) return { ok: true, data: retry.data as unknown as Prescription };
+            return { ok: false, message: "The prescription changed while dispensing. Refresh and try again." };
+        }
+        await logAction("MEDICATION_DISPENSED", "prescriptions", data.id, { patient_id: data.patient_id, quantity: data.quantity, inventory_item_id: data.inventory_item_id, actor: actor.userId });
+        // Keep explicitly routed patients in Pharmacy until all their queued drugs
+        // are dispensed. Never move an inpatient, discharged patient or another service.
+        if (data.patient_id) {
+            const { data: patient } = await supabase.from("patients").select("status").eq("id", data.patient_id).maybeSingle();
+            if (patient && String(patient.status ?? "").toLowerCase() === "sent-to-pharmacy") {
+                const pending = await supabase.from("prescriptions").select("id, status, dispensed, fulfillment").eq("patient_id", data.patient_id);
+                const remaining = pending.error && (pending.error.code === "42703" || /fulfillment/i.test(pending.error.message))
+                    ? await supabase.from("prescriptions").select("id, status, dispensed").eq("patient_id", data.patient_id)
+                    : pending;
+                if (!remaining.error && !(remaining.data ?? []).some((row) => isPharmacyWork(row))) {
+                    await supabase.from("patients").update({ status: "awaiting-front-desk" }).eq("id", data.patient_id).eq("status", patient.status);
+                }
+            }
+        }
+        return { ok: true, data: data as unknown as Prescription };
+    } catch (error) {
+        return medicationFailure(error);
+    }
 }
 
 // ─── Drug Dispensing ──────────────────────────────────────────────────────────
 
 export async function createDispensingRecord(dispensingData: any) {
-    await requireStaff([UserRole.Pharmacist]);
+    await requireStaff([UserRole.Doctor, UserRole.Pharmacist]);
+    if (!dispensingData?.prescription_id) throw new Error("A prescription is required to record dispensing.");
+    const result = await dispenseMedicationOrder({ id: dispensingData.prescription_id, inventoryItemId: dispensingData.inventory_item_id, quantity: dispensingData.quantity });
+    const prescription = unwrapResult(result);
     const supabase = await createClient();
-    const { data, error } = await supabase
-        .from("drug_dispensing")
-        .insert([dispensingData])
-        .select()
-        .single();
-
-    if (error) { console.error("[pharmacy] createDispensingRecord:", error); throw error; }
+    const { data, error } = await supabase.from("drug_dispensing").select("*").eq("prescription_id", prescription.id).order("created_at", { ascending: false }).limit(1).maybeSingle();
+    if (error) { console.error("[pharmacy] createDispensingRecord:", error); throw new Error(error.message); }
     return data;
 }
 

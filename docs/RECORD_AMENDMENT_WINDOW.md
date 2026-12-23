@@ -71,7 +71,7 @@ an amendment.
 | Lab result | `lab_requests` | `completed_at` → `created_at` | `completed_by` → `requested_by` | result, notes, test_type |
 | Radiology report | `lab_requests` (`[RADIOLOGY]` prefix) | `completed_at` → `created_at` | `completed_by` | result, notes |
 | Nursing note | `nursing_actions` | `completion_time` → `created_at` | `completed_by` → `assigned_nurse` | description, action_type |
-| Prescription | `prescriptions` | `created_at` | `created_by` → `pharmacist_id` | drug_name, dosage, duration, notes |
+| Prescription | `prescriptions` | `created_at` | `created_by` → `pharmacist_id` | drug_name, dosage, route, frequency, duration, notes |
 | Dispensing record | `drug_dispensing` | `dispensed_at` → `created_at` | `dispensed_by` | drug_name, quantity, batch_number |
 | Discharge note | `discharge_notes` | `created_at` | `doctor_id` | diagnosis, condition, course, discharge meds, follow-up, restrictions, diet, return criteria |
 | Drug chart entry | `nurse_drug_chart` | `created_at` | `prescribed_by` | drug, generic, dose, route, frequency, notes |

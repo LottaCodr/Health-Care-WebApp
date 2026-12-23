@@ -722,6 +722,7 @@ export default function PatientDetailTabs({ patient }: { patient: Patient }) {
                     patientAge={age}
                     patientMedicalHistory={patient?.significant_medication_history!}
                     patientGender={patient?.gender}
+                    patientAllergies={patient?.allergies}
                   />
                 </div>
               </Panel>
@@ -740,14 +741,14 @@ export default function PatientDetailTabs({ patient }: { patient: Patient }) {
             {!patient.id ? (
               <NoPatient icon={Pill} label="Select a patient to view prescriptions" />
             ) : (
-              <div className={`grid gap-5 ${role === "Pharmacist" ? "grid-cols-1 xl:grid-cols-2" : "grid-cols-1"}`}>
-                {role === "Pharmacist" && (
-                  <Panel accent="bg-violet-500" label="New Prescription">
+              <div className={`grid gap-5 ${role === "Doctor" || role === "Admin" ? "grid-cols-1 xl:grid-cols-2" : "grid-cols-1"}`}>
+                {(role === "Doctor" || role === "Admin") && (
+                  <Panel accent="bg-violet-500" label="Doctor medication orders">
                     <PrescriptionDetails patientId={patient.id} patient={patient} />
                   </Panel>
                 )}
                 <Panel accent="bg-blue-500" label="Prescription History">
-                  <PrescriptionHistory patientId={patient.id} />
+                  <PrescriptionHistory patientId={patient.id} patient={patient} />
                 </Panel>
               </div>
             )}

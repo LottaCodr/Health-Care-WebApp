@@ -22,6 +22,7 @@
     "check:nursing-actions": "node --import ./scripts/dev-harness/register.mjs scripts/check-nursing-actions.ts",
     "check:staff-onboarding": "node --import ./scripts/dev-harness/register.mjs scripts/check-staff-onboarding.ts",
     "check:security": "node --import ./scripts/dev-harness/register.mjs scripts/check-security-hardening.ts",
+    "check:medication": "node --import ./scripts/dev-harness/register.mjs scripts/check-medication-fulfillment.ts && node --import ./scripts/dev-harness/register.mjs scripts/check-medication-service.ts",
     "analyze": "cross-env ANALYZE=true next build --webpack"
   },
   "dependencies": {
@@ -88,6 +89,7 @@
     "zustand": "^5.0.10"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.4",
     "@next/bundle-analyzer": "^16.2.3",
     "@types/canvas-confetti": "^1.9.0",
     "@types/file-saver": "^2.0.7",

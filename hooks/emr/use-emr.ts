@@ -99,6 +99,8 @@ export {
     usePrescriptionsByPatient,
     usePendingPrescriptions,
     useCompletedPrescriptionsToday,
+    useSaveMedicationOrders,
+    useDispenseMedicationOrder,
     useCreatePrescription,
     useUpdatePrescription,
     useDispensingRecordsByPatient,

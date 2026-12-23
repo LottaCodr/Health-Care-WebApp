@@ -11,7 +11,7 @@ import { Textarea } from "@/components/ui/textarea";
 import {
     useCreateConsultation, useUpdateConsultation, useUpdatePatientStatus,
     useCreateLabRequest, useCreateRadiologyRequest, useCreateNursingAction,
-    useLabTestCatalog, useRadiologyScans, useCreatePrescription, useDrugInventory,
+    useLabTestCatalog, useRadiologyScans, useSaveMedicationOrders, useDrugInventory,
 } from "@/hooks/emr/use-emr";
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "@/components/ui/select";
 import {
@@ -21,6 +21,8 @@ import {
 import { cn } from "@/lib/utils";
 import { createAdmission } from "@/lib/services/admission.service";
 import { findTemplate, isPyloriOrder } from "@/components/lab-tech/test-templates";
+import { MedicationFulfillmentChoice, ExternalMedicationReason, MedicationInventoryHint } from "./medication-fulfillment-fields";
+import { medicationDraftHasContent, medicationOrderErrors, type MedicationOrderInput } from "@/lib/utils/medication-fulfillment";
 import {
     Stethoscope, ClipboardList, Pill, ArrowRight, Loader2, CheckCircle2, Check,
     ChevronRight, FlaskConical, UserCog, Baby, User, Heart, Brain,
@@ -102,9 +104,16 @@ const REFERRAL_OPTIONS = [
         color: "text-cyan-600", bg: "bg-cyan-50", border: "border-cyan-400",
     },
     {
+        value: "medication",
+        label: "Medications",
+        desc: "Dispense here or prescribe for outside purchase",
+        icon: Pill,
+        color: "text-pink-600", bg: "bg-pink-50", border: "border-pink-400",
+    },
+    {
         value: "pharmacist",
         label: "Pharmacy",
-        desc: "Prescribe and send to the pharmacy queue",
+        desc: "Send a prescription to the pharmacist",
         icon: Pill,
         color: "text-pink-600", bg: "bg-pink-50", border: "border-pink-400",
     },
@@ -122,6 +131,21 @@ const REFERRAL_OPTIONS = [
 // the separate admitted/ward workflow.
 
 const FREQUENCIES = ["OD", "BD", "TDS", "QDS", "PRN", "STAT", "nocte", "mane"];
+
+function consultationMedicationOrder(item: PrescriptionItem): MedicationOrderInput {
+    return {
+        drugName: item.drugName,
+        dosage: item.dosage,
+        frequency: item.frequency,
+        duration: item.duration || undefined,
+        route: item.route || undefined,
+        notes: item.notes || undefined,
+        fulfillment: item.fulfillment,
+        inventoryItemId: item.inventoryItemId || undefined,
+        quantity: item.quantity.trim() ? Number(item.quantity) : item.fulfillment === "hospital" ? 1 : undefined,
+        externalReason: item.externalReason || undefined,
+    };
+}
 
 // ─── Shared UI ────────────────────────────────────────────────────────────────
 
@@ -335,10 +359,11 @@ function AdmissionPanel({ store }: { store: ConsultationStore }) {
 
 // ─── Doctor prescription panel ────────────────────────────────────────────────
 
-function DoctorPrescriptionPanel({ store }: { store: ConsultationStore }) {
+function DoctorPrescriptionPanel({ store, pharmacySelected }: { store: ConsultationStore; pharmacySelected: boolean }) {
     const { data: inventory = [] } = useDrugInventory();
     const [queries, setQueries] = useState<Record<string, string>>({});
     const [openId, setOpenId] = useState<string | null>(null);
+    const addPrescription = () => store.addPrescriptionItem(pharmacySelected ? "pharmacy" : "external");
 
     function getFiltered(id: string) {
         const q = (queries[id] ?? "").toLowerCase();
@@ -356,14 +381,14 @@ function DoctorPrescriptionPanel({ store }: { store: ConsultationStore }) {
                     <Pill size={13} className="text-pink-600" />
                     <p className="text-[10px] font-black uppercase tracking-widest text-pink-600">Prescriptions</p>
                 </div>
-                <button type="button" onClick={store.addPrescriptionItem}
+                <button type="button" onClick={addPrescription}
                     className="flex items-center gap-1 text-xs text-pink-600 font-semibold hover:underline">
                     <Plus size={12} /> Add drug
                 </button>
             </div>
 
             {store.prescriptionItems.length === 0 && (
-                <button type="button" onClick={store.addPrescriptionItem}
+                <button type="button" onClick={addPrescription}
                     className="w-full py-4 rounded-xl border-2 border-dashed border-pink-200 text-xs text-pink-400 font-semibold hover:border-pink-300 hover:bg-pink-50/50 transition-all flex items-center justify-center gap-2">
                     <Plus size={13} /> Add first prescription
                 </button>
@@ -390,6 +415,7 @@ function DoctorPrescriptionPanel({ store }: { store: ConsultationStore }) {
                                 onChange={e => {
                                     setQueries(q => ({ ...q, [item.id]: e.target.value }));
                                     store.updatePrescriptionItem(item.id, "drugName", e.target.value);
+                                    store.updatePrescriptionItem(item.id, "inventoryItemId", "");
                                     setOpenId(item.id);
                                 }}
                                 onFocus={() => setOpenId(item.id)}
@@ -409,6 +435,7 @@ function DoctorPrescriptionPanel({ store }: { store: ConsultationStore }) {
                                     <button key={drug.id} type="button"
                                         onClick={() => {
                                             store.updatePrescriptionItem(item.id, "drugName", drug.drug_name);
+                                            store.updatePrescriptionItem(item.id, "inventoryItemId", drug.id);
                                             setQueries(q => ({ ...q, [item.id]: drug.drug_name }));
                                             setOpenId(null);
                                         }}
@@ -418,7 +445,7 @@ function DoctorPrescriptionPanel({ store }: { store: ConsultationStore }) {
                                         </div>
                                         <div className="flex-1 min-w-0">
                                             <p className="font-medium text-gray-900 truncate">{drug.drug_name}</p>
-                                            {drug.generic_name && <p className="text-[10px] text-gray-400 truncate">{drug.generic_name}</p>}
+                                            {(drug.generic_name || drug.strength || drug.dosage_form) && <p className="text-[10px] text-gray-400 truncate">{[drug.generic_name, drug.strength, drug.dosage_form].filter(Boolean).join(" · ")}</p>}
                                         </div>
                                         <span className="text-[10px] text-gray-400 shrink-0">{drug.quantity} left</span>
                                     </button>
@@ -426,6 +453,13 @@ function DoctorPrescriptionPanel({ store }: { store: ConsultationStore }) {
                             </div>
                         )}
                     </div>
+
+                    <MedicationFulfillmentChoice value={item.fulfillment} onChange={(value) => {
+                        store.updatePrescriptionItem(item.id, "fulfillment", value);
+                        if (value === "hospital" && !item.quantity) store.updatePrescriptionItem(item.id, "quantity", "1");
+                    }} />
+                    {item.fulfillment === "external" && <ExternalMedicationReason value={item.externalReason} onChange={(value) => store.updatePrescriptionItem(item.id, "externalReason", value)} />}
+                    {item.fulfillment === "hospital" && item.inventoryItemId && <MedicationInventoryHint item={inventory.find((drug) => drug.id === item.inventoryItemId)} quantity={Number(item.quantity) || 1} />}
 
                     {/* Dosage + Frequency + Duration */}
                     <div className="grid grid-cols-3 gap-2">
@@ -453,6 +487,19 @@ function DoctorPrescriptionPanel({ store }: { store: ConsultationStore }) {
                         </div>
                     </div>
 
+                    <div className="grid grid-cols-2 gap-2">
+                        <div>
+                            <p className="text-[9px] font-bold text-gray-400 uppercase tracking-wide mb-1">Route (optional)</p>
+                            <input value={item.route} onChange={e => store.updatePrescriptionItem(item.id, "route", e.target.value)} placeholder="e.g. oral"
+                                className="w-full h-8 px-2 rounded-lg border border-gray-200 bg-gray-50 text-xs focus:outline-none focus:ring-1 focus:ring-pink-300" />
+                        </div>
+                        <div>
+                            <p className="text-[9px] font-bold text-gray-400 uppercase tracking-wide mb-1">Quantity {item.fulfillment === "external" ? "to buy (optional)" : item.fulfillment === "pharmacy" ? "for Pharmacy (optional)" : "to dispense"}</p>
+                            <input type="number" min="1" step="1" value={item.quantity} onChange={e => store.updatePrescriptionItem(item.id, "quantity", e.target.value)} placeholder={item.fulfillment === "hospital" ? "1" : "Optional"}
+                                className="w-full h-8 px-2 rounded-lg border border-gray-200 bg-gray-50 text-xs focus:outline-none focus:ring-1 focus:ring-pink-300" />
+                        </div>
+                    </div>
+
                     {/* Notes */}
                     <input value={item.notes}
                         onChange={e => store.updatePrescriptionItem(item.id, "notes", e.target.value)}
@@ -463,10 +510,10 @@ function DoctorPrescriptionPanel({ store }: { store: ConsultationStore }) {
 
             {store.prescriptionItems.length > 0 && (
                 <p className="text-[10px] text-pink-600 bg-pink-50 rounded-xl px-3 py-2 border border-pink-100">
-                    {store.prescriptionItems.length} drug{store.prescriptionItems.length > 1 ? "s" : ""} will be sent to the pharmacist on submit.
-                    The pharmacist will confirm dispensing and collect payment.
+                    {store.prescriptionItems.filter((item) => item.fulfillment === "hospital").length} hospital dispense(s) · {store.prescriptionItems.filter((item) => item.fulfillment === "external").length} outside prescription(s) · {store.prescriptionItems.filter((item) => item.fulfillment === "pharmacy").length} sent to Pharmacy. Outside purchases never enter the pharmacy queue or hospital billing.
                 </p>
             )}
+            <p className="text-[10px] text-gray-500">Verify allergies, interactions, dose and route. Only dispense here when permitted by your facility’s policy; send to the hospital pharmacist for review or prescribe externally for a different supplier.</p>
         </div>
     );
 }
@@ -491,7 +538,8 @@ export default function ConsultationForm({
     const { mutateAsync: createLabRequestAsync, isPending: lLoading } = useCreateLabRequest();
     const { mutateAsync: createRadRequestAsync, isPending: rLoading } = useCreateRadiologyRequest();
     const { mutateAsync: createNursingActionAsync } = useCreateNursingAction();
-    const { mutateAsync: createPrescriptionAsync } = useCreatePrescription();
+    const { mutateAsync: saveMedicationOrdersAsync } = useSaveMedicationOrders();
+    const { data: medicationInventory = [] } = useDrugInventory();
     const { data: labCatalog = [] } = useLabTestCatalog();
     const { data: radiologyScans = [] } = useRadiologyScans();
 
@@ -591,12 +639,19 @@ export default function ConsultationForm({
     // (e.g. lab + pharmacy) and each department receives its requests from a
     // single consultation.
     const hasReferral = (v: string) => referrals.includes(v);
+    const hasMedicationReferral = hasReferral("medication") || hasReferral("pharmacist");
     const selectedReferrals = REFERRAL_OPTIONS.filter(r => referrals.includes(r.value));
+    const medicationSummary = store.prescriptionItems.filter(medicationDraftHasContent).reduce((summary, item) => {
+        summary[item.fulfillment]++;
+        return summary;
+    }, { hospital: 0, external: 0, pharmacy: 0 });
     const requestedServiceNames = selectedReferrals
-        .filter(r => r.value !== "front-desk")
+        .filter(r => r.value !== "front-desk" && r.value !== "medication")
         .map(r => r.label);
+    if (hasMedicationReferral && medicationSummary.pharmacy && !requestedServiceNames.includes("Pharmacy")) requestedServiceNames.push("Pharmacy");
     const admissionRequested = hasReferral("front-desk") && !!store.admissionType;
-    const routeChain = admissionRequested ? "Admission / Ward" : "Front Desk";
+    const directPharmacy = hasMedicationReferral && medicationSummary.pharmacy > 0 && !hasReferral("lab-tech") && !hasReferral("radiology") && !hasReferral("nurse") && !hasReferral("front-desk");
+    const routeChain = admissionRequested ? "Admission / Ward" : directPharmacy ? "Pharmacy" : "Front Desk";
 
     const buildSymptoms = () => [
         `Presenting Complaint:\n${presentingComplaint}`,
@@ -652,15 +707,8 @@ export default function ConsultationForm({
             gaps.push("No admission type selected — the patient will be marked Admitted without an admission record");
         if (hasReferral("front-desk") && !store.admissionIndication.trim())
             gaps.push("No clinical indication for admission recorded");
-        if (hasReferral("pharmacist")) {
-            // Prescription rows missing a drug name or dosage are silently
-            // dropped on submit — make that visible before it happens.
-            const incomplete = store.prescriptionItems.filter(item =>
-                (item.drugName.trim() || item.dosage.trim() || item.duration.trim() || item.notes.trim()) &&
-                (!item.drugName.trim() || !item.dosage.trim())
-            ).length;
-            if (incomplete > 0)
-                gaps.push(`${incomplete} prescription item${incomplete > 1 ? "s are" : " is"} missing a drug name or dosage and will not be sent`);
+        if (hasMedicationReferral && !store.prescriptionItems.some(medicationDraftHasContent)) {
+            gaps.push("No medication entered — no prescription will be saved");
         }
         if (isFem && lmp && !pregnancyStatus)
             gaps.push("Pregnancy status not indicated — EDD/EGA are not calculated from LMP");
@@ -669,6 +717,14 @@ export default function ConsultationForm({
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
+        if (hasMedicationReferral) {
+            const errors = store.prescriptionItems.filter(medicationDraftHasContent).flatMap((item) => {
+                const order = consultationMedicationOrder(item);
+                const inventoryItem = medicationInventory.find((drug) => drug.id === item.inventoryItemId);
+                return medicationOrderErrors(order, inventoryItem);
+            });
+            if (errors.length) { toast.error(errors[0], { duration: 7000 }); return; }
+        }
         const gaps = collectSubmissionGaps();
         if (gaps.length > 0) {
             setPendingGaps(gaps);
@@ -745,7 +801,7 @@ export default function ConsultationForm({
                 diagnosis: buildDiagnosis(),
                 prescriptions: prescriptions || undefined,
                 recommendations: buildRecommendations(),
-                referredTo: referrals.length > 0 ? referrals.join(", ") : undefined,
+                referredTo: [...referrals.filter((ref) => ref !== "medication" && ref !== "pharmacist"), ...(hasMedicationReferral && medicationSummary.pharmacy ? ["pharmacist"] : [])].join(", ") || undefined,
                 status: "underConsultation",
             });
             consultationId = consultation.id;
@@ -784,22 +840,16 @@ export default function ConsultationForm({
                 });
             }
 
-            const prescriptionItemsToSend = store.prescriptionItems.filter(
-                item => item.drugName.trim() && item.dosage.trim()
-            );
-            if (hasReferral("pharmacist") && prescriptionItemsToSend.length > 0) {
+            const prescriptionItemsToSend = store.prescriptionItems.filter(medicationDraftHasContent);
+            if (hasMedicationReferral && prescriptionItemsToSend.length > 0) {
                 orderJobs.push({
-                    label: "Pharmacy",
-                    run: () => Promise.all(prescriptionItemsToSend.map(item => createPrescriptionAsync({
+                    label: "Medications",
+                    run: () => saveMedicationOrdersAsync({
                         patientId,
-                        pharmacistId: undefined,
-                        drugName: item.drugName,
-                        dosage: `${item.dosage} ${item.frequency}`.trim(),
-                        duration: item.duration || undefined,
-                        price: 0,
-                        notes: item.notes || undefined,
-                        dispensed: false,
-                    }))),
+                        consultationId: consultation.id,
+                        operationId: consultation.id,
+                        items: prescriptionItemsToSend.map((item) => ({ ...consultationMedicationOrder(item), requestKey: `${consultation.id}:${item.id}` })),
+                    }),
                 });
             }
 
@@ -843,19 +893,20 @@ export default function ConsultationForm({
 
             if (failedOrders.length > 0) {
                 const labels = failedOrders.map(result => result.label).join(", ");
+                const medicationFailure = failedOrders.find((result) => result.label === "Medications")?.error;
                 await showAttention(
-                    `${labels} request${failedOrders.length > 1 ? "s" : ""} could not be created. The patient remains in the Doctor queue so the missing work can be corrected. Do not submit the consultation again; use the relevant patient-service tab to add the missing request.`
+                    `${labels} request${failedOrders.length > 1 ? "s" : ""} could not be created.${medicationFailure ? ` ${medicationFailure}` : ""} The patient remains in the Doctor queue so the missing work can be corrected. Do not submit the consultation again; use the relevant patient-service tab to add the missing request.`
                 );
                 return;
             }
 
-            const finalStatus = admissionCreated ? PatientStatus.Admitted : PatientStatus.AwaitingFrontDesk;
+            const finalStatus = admissionCreated ? PatientStatus.Admitted : directPharmacy ? PatientStatus.SentToPharmacy : PatientStatus.AwaitingFrontDesk;
             try {
                 await updateStatusAsync({ id: patientId, status: finalStatus });
             } catch (statusError: any) {
                 console.error("Front Desk handoff status update failed:", statusError);
                 await showAttention(
-                    "The consultation and service requests were saved, but the patient could not be added to the Front Desk queue. Ask staff to correct the status; do not submit the consultation again."
+                    `The consultation and service requests were saved, but the patient could not be added to the ${directPharmacy ? "Pharmacy" : "Front Desk"} queue. Ask staff to correct the status; do not submit the consultation again.`
                 );
                 return;
             }
@@ -863,17 +914,22 @@ export default function ConsultationForm({
             const requestedWork = requestedServiceNames.length
                 ? ` Requested work: ${requestedServiceNames.join(", ")}.`
                 : " No additional service requests were entered.";
+            const medicationWork = hasMedicationReferral && (medicationSummary.hospital || medicationSummary.external || medicationSummary.pharmacy)
+                ? ` Medications: ${medicationSummary.hospital} dispensed here${medicationSummary.hospital ? " (billed if priced)" : ""}; ${medicationSummary.external} prescribed for outside purchase (not billed); ${medicationSummary.pharmacy} sent to Pharmacy.`
+                : "";
             const successMessage = admissionCreated
-                ? "The admission request is recorded. Front Desk will coordinate admission arrangements."
-                : `The consultation is complete and the patient is now with Front Desk.${requestedWork} Front Desk will coordinate outstanding services, confirm whether payment is due, and discharge only when all work is complete.`;
+                ? `The admission request is recorded. Front Desk will coordinate admission arrangements.${medicationWork}`
+                : directPharmacy
+                    ? `The consultation is complete and the patient is now with Pharmacy.${medicationWork} The pharmacist can dispense the queued drugs; Front Desk will coordinate checkout after dispensing.`
+                    : `The consultation is complete and the patient is now with Front Desk.${requestedWork}${medicationWork} Front Desk will coordinate outstanding services, confirm whether payment is due, and discharge only when all work is complete.`;
 
             resetForm();
             setSubmissionOutcome({
                 kind: "success",
-                title: admissionCreated ? "Admission request submitted" : "Consultation complete — sent to Front Desk",
+                title: admissionCreated ? "Admission request submitted" : directPharmacy ? "Consultation complete — sent to Pharmacy" : "Consultation complete — sent to Front Desk",
                 message: successMessage,
             });
-            toast.success(admissionCreated ? "Consultation completed and admission recorded." : "Consultation completed and handed to Front Desk.");
+            toast.success(admissionCreated ? "Consultation completed and admission recorded." : directPharmacy ? "Consultation completed and handed to Pharmacy." : "Consultation completed and handed to Front Desk.");
             onSuccess?.();
         } catch (error: any) {
             console.error("Consultation submit failed:", error);
@@ -1156,10 +1212,10 @@ export default function ConsultationForm({
                 {/* ── Routing ── */}
                 <Section id="routing" icon={ArrowRight} title="Services & Admission" badge="Select all work needed after consultation" defaultOpen color="text-indigo-600" bg="bg-indigo-50">
 
-                    {/* Referral cards — 3 per row on mobile, all 5 in one row on larger.
+                    {/* Referral cards — 3 per row on mobile, all 6 on larger screens.
                         Multi-select: every ticked department receives its requests
                         from this one consultation (e.g. lab tests AND prescriptions). */}
-                    <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
+                    <div className="grid grid-cols-3 lg:grid-cols-6 gap-2">
                         {REFERRAL_OPTIONS.map((opt) => {
                             const Icon = opt.icon;
                             const isSelected = referrals.includes(opt.value);
@@ -1183,8 +1239,7 @@ export default function ConsultationForm({
                         })}
                     </div>
                     <p className="text-[10px] text-gray-400">
-                        Select the services you are ordering. Each request goes to its department queue; after the consultation,
-                        outpatient encounters are handed to Front Desk to coordinate pending work and close the visit.
+                        Select services to order. Medications can be dispensed by you, prescribed for outside purchase, or explicitly sent to the hospital pharmacist. Outpatient encounters go to Front Desk unless Pharmacy is the only requested service.
                     </p>
 
                     {/* Lab request panel */}
@@ -1303,8 +1358,8 @@ export default function ConsultationForm({
                         </div>
                     )}
 
-                    {/* Pharmacist — prescription panel */}
-                    {hasReferral("pharmacist") && <DoctorPrescriptionPanel store={store} />}
+                    {/* Medication panel — Pharmacy is only used when explicitly selected */}
+                    {hasMedicationReferral && <DoctorPrescriptionPanel store={store} pharmacySelected={hasReferral("pharmacist") && !hasReferral("medication")} />}
 
                     {/* Front desk — admission panel */}
                     {hasReferral("front-desk") && <AdmissionPanel store={store} />}
@@ -1319,12 +1374,14 @@ export default function ConsultationForm({
                                 </p>
                                 {requestedServiceNames.length > 0 && !admissionRequested && (
                                     <p className="text-[10px] text-blue-600 mt-1">
-                                        Work requests: {requestedServiceNames.join(", ")}. Front Desk coordinates them and discharges only when complete.
+                                        Work requests: {requestedServiceNames.join(", ")}. {directPharmacy ? "The pharmacist will dispense; Front Desk will coordinate checkout afterward." : "Front Desk coordinates them and discharges only when complete."}
                                     </p>
                                 )}
                                 {!admissionRequested && requestedServiceNames.length === 0 && (
                                     <p className="text-[10px] text-blue-600 mt-1">
-                                        No service work selected. Front Desk will confirm whether anything is payable; no bill will be created just to record no payment due.
+                                        No department work selected. {hasMedicationReferral && (medicationSummary.hospital || medicationSummary.external)
+                                            ? `${medicationSummary.hospital} hospital dispense(s); ${medicationSummary.external} outside prescription(s), not billed or queued.`
+                                            : "Front Desk will confirm whether anything is payable; no bill will be created just to record no payment due."}
                                     </p>
                                 )}
                                 {admissionRequested && (

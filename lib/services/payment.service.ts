@@ -4,6 +4,7 @@ import { createClient } from "@/utils/supabase/server";
 import { Payment, UserRole } from "@/types/models";
 import { requireStaff } from "./auth-guard";
 import { logAction } from "./audit.service";
+import { isPharmacyWork } from "@/lib/utils/medication-fulfillment";
 import {
     computeDiscountKobo,
     resolvePayerFromPatient,
@@ -274,7 +275,7 @@ async function pendingClinicalWorkByPatient(
     );
     if (patientIds.length === 0) return counts;
 
-    const [labResult, specimenResult, prescriptionResult, nursingResult, referralResult, surgeryResult] = await Promise.all([
+    const [labResult, specimenResult, initialPrescriptionResult, nursingResult, referralResult, surgeryResult] = await Promise.all([
         supabase
             .from("lab_requests")
             .select("id, visit_id, test_type, status, priority, follow_up_after_discharge")
@@ -285,7 +286,7 @@ async function pendingClinicalWorkByPatient(
             .in("patient_id", patientIds),
         supabase
             .from("prescriptions")
-            .select("id, patient_id, status, dispensed")
+            .select("id, patient_id, status, dispensed, fulfillment")
             .in("patient_id", patientIds),
         supabase
             .from("nursing_actions")
@@ -300,6 +301,10 @@ async function pendingClinicalWorkByPatient(
             .select("id, patient_id, status")
             .in("patient_id", patientIds),
     ]);
+
+    const prescriptionResult = initialPrescriptionResult.error && (initialPrescriptionResult.error.code === "42703" || /fulfillment/i.test(initialPrescriptionResult.error.message))
+        ? await supabase.from("prescriptions").select("id, patient_id, status, dispensed").in("patient_id", patientIds)
+        : initialPrescriptionResult;
 
     if ([labResult, specimenResult, prescriptionResult, nursingResult, referralResult, surgeryResult].some((result) => result.error)) {
         console.error("[payment] clinical-work safety check:", {
@@ -348,8 +353,7 @@ async function pendingClinicalWorkByPatient(
     }
 
     for (const row of prescriptionResult.data ?? []) {
-        const status = String(row.status ?? "").trim().toLowerCase();
-        if (row.dispensed === true || isTerminalTaskStatus(status)) continue;
+        if (!isPharmacyWork({ ...row, fulfillment: "fulfillment" in row ? row.fulfillment : undefined })) continue;
         const patientCounts = counts.get(row.patient_id);
         if (patientCounts) patientCounts.pharmacy++;
     }

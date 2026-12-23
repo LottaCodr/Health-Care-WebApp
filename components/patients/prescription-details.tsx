@@ -1,8 +1,7 @@
 "use client";
 
 import React, { useState, useRef, useEffect } from "react";
-import { useAuth } from "@/context/auth-provider";
-import { useCreatePrescription, useDrugInventory } from "@/hooks/emr/use-emr";
+import { useSaveMedicationOrders, useDrugInventory } from "@/hooks/emr/use-emr";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import {
@@ -12,18 +11,25 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { DrugInventoryItem } from "@/types/models";
+import { MedicationFulfillmentChoice, ExternalMedicationReason, MedicationInventoryHint } from "./medication-fulfillment-fields";
+import { medicationLineTotal, medicationOrderErrors, medicationRequestedFulfillment, type DoctorMedicationFulfillment, type MedicationOrderInput } from "@/lib/utils/medication-fulfillment";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 interface MedicationInput {
+    id: string;
     drugName: string;
     dosage: string;
     duration: string;
+    route: string;
     price: string;
     notes: string;
-    inventoryItemId: string | null;   // tracks which inventory row was selected
-    stockQty: number | null;   // for live stock warning
+    inventoryItemId: string | null;
+    stockQty: number | null;
     unit: string;
+    fulfillment: DoctorMedicationFulfillment;
+    quantity: string;
+    externalReason: string;
 }
 
 interface Props {
@@ -32,15 +38,16 @@ interface Props {
     onSuccess?: () => void;
 }
 
-const BLANK: MedicationInput = {
-    drugName: "", dosage: "", duration: "", price: "",
-    notes: "", inventoryItemId: null, stockQty: null, unit: "",
+const BLANK: Omit<MedicationInput, "id"> = {
+    drugName: "", dosage: "", duration: "", route: "", price: "",
+    notes: "", inventoryItemId: null, stockQty: null, unit: "", fulfillment: "external", quantity: "", externalReason: "",
 };
+const newMedication = (): MedicationInput => ({ ...BLANK, id: crypto.randomUUID() });
 
 // ─── Drug autocomplete field ──────────────────────────────────────────────────
 
 function DrugAutocomplete({
-    value, onChange, onSelect, inventory, disabled, error,
+    value, onChange, onSelect, inventory, disabled, error, showPrice = true,
 }: {
     value: string;
     onChange: (v: string) => void;
@@ -48,6 +55,7 @@ function DrugAutocomplete({
     inventory: DrugInventoryItem[] | null;
     disabled?: boolean;
     error?: string;
+    showPrice?: boolean;
 }) {
     const [open, setOpen] = useState(false);
     const [query, setQuery] = useState(value);
@@ -125,9 +133,8 @@ function DrugAutocomplete({
                                     key={item.id}
                                     type="button"
                                     onClick={() => handleSelect(item)}
-                                    disabled={outOfStock}
                                     className={`w-full flex items-center gap-3 px-4 py-3 text-left transition-colors
-                                        ${outOfStock ? "opacity-50 cursor-not-allowed bg-gray-50" : "hover:bg-violet-50/60 cursor-pointer"}`}
+                                        ${outOfStock ? "bg-gray-50 text-gray-500 hover:bg-violet-50/60" : "hover:bg-violet-50/60 cursor-pointer"}`}
                                 >
                                     {/* Avatar */}
                                     <div className={`w-8 h-8 rounded-xl flex items-center justify-center font-black text-xs shrink-0
@@ -142,6 +149,9 @@ function DrugAutocomplete({
                                             {item.generic_name && (
                                                 <p className="text-[10px] text-gray-400 truncate">{item.generic_name}</p>
                                             )}
+                                            {(item.strength || item.dosage_form) && (
+                                                <span className="text-[9px] font-bold text-gray-400 uppercase">· {[item.strength, item.dosage_form].filter(Boolean).join(" / ")}</span>
+                                            )}
                                             {item.category && (
                                                 <span className="text-[9px] font-bold text-gray-400 uppercase">· {item.category}</span>
                                             )}
@@ -150,9 +160,7 @@ function DrugAutocomplete({
 
                                     {/* Price + stock */}
                                     <div className="text-right shrink-0 space-y-0.5">
-                                        <p className="text-xs font-extrabold text-gray-800">
-                                            ₦{Number(item.price).toLocaleString("en-NG")}
-                                        </p>
+                                        {showPrice && <p className="text-xs font-extrabold text-gray-800">₦{Number(item.price).toLocaleString("en-NG")}</p>}
                                         <div className="flex items-center gap-1 justify-end">
                                             <span className={`w-1.5 h-1.5 rounded-full ${s.dot}`} />
                                             <p className={`text-[10px] font-bold ${s.color}`}>{s.label}</p>
@@ -166,7 +174,7 @@ function DrugAutocomplete({
                     {/* Footer hint */}
                     <div className="px-4 py-2 bg-gray-50 border-t border-gray-100">
                         <p className="text-[10px] text-gray-400">
-                            {filtered.length} result{filtered.length !== 1 ? "s" : ""} · Greyed out = out of stock
+                            {filtered.length} result{filtered.length !== 1 ? "s" : ""} · Out-of-stock drugs can be prescribed for outside purchase
                         </p>
                     </div>
                 </div>
@@ -193,11 +201,11 @@ function DrugAutocomplete({
 // ─── Field input helper ───────────────────────────────────────────────────────
 
 function FieldInput({
-    label, required, placeholder, value, error, disabled, onChange, type = "text", icon,
+    label, required, placeholder, value, error, disabled, onChange, type = "text", icon, min, step,
 }: {
     label: string; required?: boolean; placeholder?: string;
     value: string; error?: string; disabled?: boolean;
-    onChange: (v: string) => void; type?: string; icon?: React.ReactNode;
+    onChange: (v: string) => void; type?: string; icon?: React.ReactNode; min?: string; step?: string;
 }) {
     return (
         <div className="space-y-1.5">
@@ -208,6 +216,8 @@ function FieldInput({
                 {icon && <div className="absolute left-3 top-1/2 -translate-y-1/2">{icon}</div>}
                 <Input
                     type={type}
+                    min={min}
+                    step={step}
                     value={value}
                     placeholder={placeholder}
                     onChange={(e) => onChange(e.target.value)}
@@ -229,13 +239,13 @@ function FieldInput({
 // ─── Main component ───────────────────────────────────────────────────────────
 
 export default function PrescriptionDetails({ patientId, patient, onSuccess }: Props) {
-    const { user } = useAuth();
-    const { mutateAsync: createPrescriptionAsync, isPending: creating } = useCreatePrescription();
+    const { mutateAsync: saveMedicationOrdersAsync, isPending: creating } = useSaveMedicationOrders();
     const { data: inventory = [], isLoading: loadingInv } = useDrugInventory();
 
-    const [medications, setMedications] = useState<MedicationInput[]>([{ ...BLANK }]);
+    const [medications, setMedications] = useState<MedicationInput[]>(() => [newMedication()]);
     const [errors, setErrors] = useState<Record<string, string>>({});
     const [submitting, setSubmitting] = useState(false);
+    const operationId = useRef<string | null>(null);
 
     const busy = submitting || creating;
 
@@ -243,6 +253,8 @@ export default function PrescriptionDetails({ patientId, patient, onSuccess }: P
         setMedications((prev) => {
             const next = [...prev];
             next[idx] = { ...next[idx], [field]: val };
+            if (field === "drugName") next[idx] = { ...next[idx], inventoryItemId: null, stockQty: null, unit: "", price: "" };
+            if (field === "fulfillment" && val === "hospital" && !next[idx].quantity) next[idx].quantity = "1";
             return next;
         });
         setErrors((prev) => { const n = { ...prev }; delete n[`${idx}_${field}`]; return n; });
@@ -271,8 +283,15 @@ export default function PrescriptionDetails({ patientId, patient, onSuccess }: P
         });
     };
 
-    const addMed = () => setMedications((p) => [...p, { ...BLANK }]);
+    const addMed = () => setMedications((p) => [...p, newMedication()]);
     const removeMed = (idx: number) => setMedications((p) => p.filter((_, i) => i !== idx));
+
+    const toOrder = (med: MedicationInput): MedicationOrderInput => ({
+        drugName: med.drugName, dosage: med.dosage, duration: med.duration || undefined, route: med.route || undefined,
+        notes: med.notes || undefined, fulfillment: med.fulfillment, inventoryItemId: med.inventoryItemId ?? undefined,
+        quantity: med.quantity.trim() ? Number(med.quantity) : med.fulfillment === "hospital" ? 1 : undefined,
+        externalReason: med.externalReason || undefined,
+    });
 
     const validate = (): boolean => {
         const errs: Record<string, string> = {};
@@ -280,8 +299,8 @@ export default function PrescriptionDetails({ patientId, patient, onSuccess }: P
         medications.forEach((med, idx) => {
             if (!med.drugName.trim()) errs[`${idx}_drugName`] = "Required";
             if (!med.dosage.trim()) errs[`${idx}_dosage`] = "Required";
-            if (!med.price.trim() || isNaN(parseFloat(med.price)) || parseFloat(med.price) < 0)
-                errs[`${idx}_price`] = "Valid price required";
+            const issues = medicationOrderErrors(toOrder(med), inventory.find((drug) => drug.id === med.inventoryItemId));
+            if (issues.length && med.drugName.trim() && med.dosage.trim()) errs[`${idx}_global`] = issues[0];
         });
         setErrors(errs);
         return !Object.keys(errs).length;
@@ -292,32 +311,31 @@ export default function PrescriptionDetails({ patientId, patient, onSuccess }: P
         if (!validate()) { toast.error("Please fill all required fields."); return; }
 
         setSubmitting(true);
+        if (!operationId.current) operationId.current = crypto.randomUUID();
         try {
-            for (const med of medications) {
-                await createPrescriptionAsync({
-                    patientId,
-                    pharmacistId: user?.$id,
-                    drugName: med.drugName,
-                    dosage: med.dosage,
-                    duration: med.duration || undefined,
-                    price: parseFloat(med.price),
-                    notes: med.notes || undefined,
-                    dispensed: true,
-                });
-            }
-
-            toast.success(`${medications.length} prescription${medications.length > 1 ? "s" : ""} dispensed. Payment pending front desk confirmation.`);
-            setMedications([{ ...BLANK }]);
+            const rows = await saveMedicationOrdersAsync({
+                patientId,
+                operationId: operationId.current,
+                items: medications.map((med) => ({ ...toOrder(med), requestKey: `${operationId.current}:${med.id}` })),
+            });
+            const hospital = rows.filter((row) => medicationRequestedFulfillment(row) === "hospital").length;
+            const external = rows.filter((row) => medicationRequestedFulfillment(row) === "external").length;
+            const pharmacy = rows.filter((row) => medicationRequestedFulfillment(row) === "pharmacy").length;
+            toast.success(`${hospital} dispensed here${hospital ? " (billed if priced)" : ""}; ${external} prescribed externally (not billed); ${pharmacy} sent to Pharmacy.`);
+            setMedications([newMedication()]);
+            operationId.current = null;
             onSuccess?.();
         } catch (err: any) {
-            toast.error(err?.message ?? "Failed to dispense. Please try again.");
+            toast.error(err?.message ?? "Failed to save medication. Please try again.");
         } finally {
             setSubmitting(false);
         }
     };
 
-    const total = medications.reduce((sum, m) => sum + (parseFloat(m.price) || 0), 0);
-    const hasPrice = medications.some((m) => m.price && !isNaN(parseFloat(m.price)));
+    const total = medications.reduce((sum, med) => med.fulfillment === "hospital"
+        ? sum + medicationLineTotal(inventory.find((drug) => drug.id === med.inventoryItemId), Number(med.quantity) || 1)
+        : sum, 0);
+    const hasHospital = medications.some((med) => med.fulfillment === "hospital");
 
     return (
         <form onSubmit={handleSubmit} className="space-y-4">
@@ -333,7 +351,7 @@ export default function PrescriptionDetails({ patientId, patient, onSuccess }: P
             {/* Medication cards */}
             <div className="space-y-3">
                 {medications.map((med, idx) => (
-                    <div key={idx} className="bg-gray-50 rounded-2xl border border-gray-100 overflow-hidden">
+                    <div key={med.id} className="bg-gray-50 rounded-2xl border border-gray-100 overflow-hidden">
 
                         {/* Card header */}
                         <div className="flex items-center justify-between px-5 pt-4 pb-3 border-b border-gray-100/80">
@@ -373,6 +391,10 @@ export default function PrescriptionDetails({ patientId, patient, onSuccess }: P
 
                         {/* Fields */}
                         <div className="px-5 py-4 space-y-3">
+                            <MedicationFulfillmentChoice value={med.fulfillment} onChange={(value) => update(idx, "fulfillment", value)} disabled={busy} />
+                            {med.fulfillment === "external" && <ExternalMedicationReason value={med.externalReason} onChange={(value) => update(idx, "externalReason", value)} disabled={busy} />}
+                            {med.fulfillment === "hospital" && <MedicationInventoryHint item={inventory.find((drug) => drug.id === med.inventoryItemId)} quantity={Number(med.quantity) || 1} />}
+                            {errors[`${idx}_global`] && <p className="text-xs font-semibold text-red-600">{errors[`${idx}_global`]}</p>}
 
                             {/* Drug name autocomplete — full width */}
                             <div className="space-y-1.5">
@@ -385,6 +407,7 @@ export default function PrescriptionDetails({ patientId, patient, onSuccess }: P
                                     onSelect={(item) => handleDrugSelect(idx, item)}
                                     inventory={inventory}
                                     disabled={busy || loadingInv}
+                                    showPrice={med.fulfillment === "hospital"}
                                     error={errors[`${idx}_drugName`]}
                                 />
                                 {loadingInv && (
@@ -394,15 +417,25 @@ export default function PrescriptionDetails({ patientId, patient, onSuccess }: P
                                 )}
                             </div>
 
-                            {/* Dosage + Price */}
+                            {/* Dosage + catalog price (hospital only) */}
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                 <FieldInput label="Dosage" required placeholder="e.g. 1 tablet every 8h"
                                     value={med.dosage} error={errors[`${idx}_dosage`]} disabled={busy}
                                     onChange={(v) => update(idx, "dosage", v)} />
-                                <FieldInput label="Price (₦)" required placeholder="Auto-filled from inventory"
-                                    type="number" value={med.price} error={errors[`${idx}_price`]} disabled={busy}
-                                    onChange={(v) => update(idx, "price", v)}
-                                    icon={<BadgeDollarSign size={12} className="text-gray-400" />} />
+                                {med.fulfillment === "hospital" ? (
+                                    <FieldInput label="Catalog price per unit (₦)" placeholder="Select an inventory drug"
+                                        type="number" value={med.price} disabled onChange={() => {}}
+                                        icon={<BadgeDollarSign size={12} className="text-gray-400" />} />
+                                ) : med.fulfillment === "pharmacy" ? (
+                                    <div className="rounded-xl border border-pink-100 bg-pink-50 px-3 py-2 text-xs text-pink-800">The pharmacist will select stock and price it when dispensing.</div>
+                                ) : (
+                                    <div className="rounded-xl border border-emerald-100 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">No hospital price or bill for outside purchase.</div>
+                                )}
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <FieldInput label="Route (optional)" placeholder="e.g. oral" value={med.route} disabled={busy} onChange={(v) => update(idx, "route", v)} />
+                                <FieldInput label={med.fulfillment === "hospital" ? "Quantity to dispense" : med.fulfillment === "pharmacy" ? "Quantity for Pharmacy (optional)" : "Quantity to buy (optional)"} type="number" min="1" step="1" placeholder={med.fulfillment === "hospital" ? "1" : "Optional"}
+                                    value={med.quantity} disabled={busy} onChange={(v) => update(idx, "quantity", v)} />
                             </div>
 
                             {/* Duration + Notes */}
@@ -426,9 +459,9 @@ export default function PrescriptionDetails({ patientId, patient, onSuccess }: P
             </button>
 
             {/* Total */}
-            {hasPrice && (
+            {hasHospital && (
                 <div className="flex items-center justify-between px-4 py-3 bg-violet-50 border border-violet-100 rounded-2xl">
-                    <p className="text-xs font-bold text-violet-600 uppercase tracking-widest">Total Amount</p>
+                    <p className="text-xs font-bold text-violet-600 uppercase tracking-widest">Hospital dispensing total</p>
                     <p className="text-base font-extrabold text-violet-800">
                         ₦{total.toLocaleString("en-NG", { minimumFractionDigits: 2 })}
                     </p>
@@ -439,7 +472,7 @@ export default function PrescriptionDetails({ patientId, patient, onSuccess }: P
             <div className="flex items-start gap-2.5 px-4 py-3 bg-blue-50 border border-blue-100 rounded-2xl">
                 <AlertCircle size={13} className="text-blue-500 shrink-0 mt-0.5" />
                 <p className="text-xs text-blue-700 leading-relaxed">
-                    Prescriptions are automatically dispensed on submit. A payment record will be created and sent to front desk for confirmation. Stock will be deducted automatically.
+                    Hospital dispensing deducts stock and creates a pending bill only when the catalog price is positive. Outside prescriptions never create a hospital bill or pharmacy queue item. Choose Send to Pharmacist to queue a hospital prescription for review and dispensing. Verify allergies, interactions and instructions before saving.
                 </p>
             </div>
 
@@ -450,8 +483,8 @@ export default function PrescriptionDetails({ patientId, patient, onSuccess }: P
                 className="w-full h-12 flex items-center justify-center gap-2 bg-violet-700 hover:bg-violet-800 text-white font-bold text-sm rounded-2xl shadow-lg shadow-violet-200 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
             >
                 {busy
-                    ? <><Loader2 size={15} className="animate-spin" /> Dispensing...</>
-                    : <><Pill size={15} /> Dispense & Create Payment</>
+                    ? <><Loader2 size={15} className="animate-spin" /> Saving medication...</>
+                    : <><Pill size={15} /> Save Medication Orders</>
                 }
             </button>
         </form>
