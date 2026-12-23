@@ -300,6 +300,10 @@ export function createMockSupabase({ staff, patients, tables = {}, rpc = {} }) {
                     const items = Array.isArray(parsed) ? parsed : (parsed ? [parsed] : []);
                     const conflictColumn = url.searchParams.get("on_conflict");
                     const ignoreDuplicates = prefer.includes("resolution=ignore-duplicates");
+                    const explicitDuplicate = items.some((item) => item.id != null && list.some((row) => row.id === item.id));
+                    if (explicitDuplicate && !ignoreDuplicates) {
+                        return send(409, { code: "23505", message: `duplicate key value violates unique constraint "${table}_pkey"`, details: "Key (id) already exists.", hint: null });
+                    }
                     const inserted = items.filter((item) => !ignoreDuplicates || !conflictColumn || !list.some((row) => row[conflictColumn] != null && row[conflictColumn] === item[conflictColumn])).map((item, idx) => ({
                         id: item.id ?? `mock-${table}-${list.length + idx + 1}`,
                         ...item,

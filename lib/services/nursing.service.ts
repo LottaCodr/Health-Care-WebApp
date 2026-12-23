@@ -101,6 +101,37 @@ export async function createNursingAction(input: CreateNursingActionInput){
     return data;
 }
 
+/** Keep genuine failures readable across the Next.js Server Action boundary. */
+export type CreateNursingActionResult =
+    | { ok: true; action: Awaited<ReturnType<typeof createNursingAction>> }
+    | { ok: false; message: string; code?: string | null };
+
+export async function createNursingActionWithResult(input: CreateNursingActionInput): Promise<CreateNursingActionResult> {
+    try {
+        return { ok: true, action: await createNursingAction(input) };
+    } catch (error) {
+        const raw = error as { message?: string; code?: string } | null;
+        const message = raw?.message ?? "";
+        if (message.startsWith("Doctors may create pending nursing requests") || /^(UNAUTHORIZED:|FORBIDDEN:|STAFF_LOOKUP_FAILED:)/.test(message)) {
+            return { ok: false, code: raw?.code, message };
+        }
+        console.error("[nursing] create request failed:", error);
+        if (isRlsPermissionError(error)) {
+            return { ok: false, code: raw?.code, message: "The hospital database denied this nursing request. Ask an administrator to check Nursing request permissions, then retry." };
+        }
+        if (raw?.code === "23503" || /foreign key/i.test(message)) {
+            return { ok: false, code: raw?.code, message: "The patient or assigned nurse could not be verified. Refresh the patient chart and retry." };
+        }
+        if (raw?.code === "22P02" || /invalid input syntax/i.test(message)) {
+            return { ok: false, code: raw?.code, message: "The patient or assigned nurse ID is invalid. Refresh the patient chart and retry." };
+        }
+        if (raw?.code === "23514" || /check constraint/i.test(message)) {
+            return { ok: false, code: raw?.code, message: "The nursing request contains an invalid status or option. Refresh the form and retry." };
+        }
+        return { ok: false, code: raw?.code, message: "The nursing request could not be saved. Please retry; if it continues, ask an administrator to check the database." };
+    }
+}
+
 /** Attach staff display names so UIs never have to expose staff IDs. */
 async function enrichNursingStaff(rows: any[]): Promise<any[]> {
     if (!rows.length) return rows;

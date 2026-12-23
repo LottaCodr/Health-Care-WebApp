@@ -1,6 +1,7 @@
 "use server";
 
 import { createClient } from "@/utils/supabase/server";
+import { v4 as uuidv4 } from "uuid";
 import { requireStaff } from "./auth-guard";
 
 export interface CreateNotificationInput {
@@ -19,15 +20,13 @@ export interface CreateNotificationInput {
 }
 
 export async function createNotification(input: CreateNotificationInput) {
-    await requireStaff();
-    const supabase = await createClient();
-    const isBroadcast = input.broadcast === true;
-
     try {
+        await requireStaff();
+        const supabase = await createClient();
+        const isBroadcast = input.broadcast === true;
         const payload = {
-            ...(input.id ? { id: input.id } : {}),
-            // Broadcast → both null so every staff member sees it
-            // (RLS policy "notifications select own" allows it).
+            id: input.id ?? uuidv4(),
+            // Broadcast → both null so every staff member sees it.
             recipient_id: isBroadcast ? null : input.recipient_id ?? null,
             role: isBroadcast ? null : input.role ?? null,
             title: input.title,
@@ -37,20 +36,22 @@ export async function createNotification(input: CreateNotificationInput) {
             read: false,
             created_at: new Date().toISOString(),
         };
-        if (input.id) {
-            const { error } = await supabase.from("notifications").upsert([payload], { onConflict: "id", ignoreDuplicates: true });
-            if (error) console.error("[notification] create error:", error);
+        // A sender can INSERT for another role or a patient without being allowed
+        // to SELECT that recipient's notification. Returning a representation
+        // can fail after a successful write (and falsely fail the clinical order).
+        const { error } = await supabase.from("notifications").insert([payload]);
+        if (error) {
+            // ON CONFLICT DO NOTHING can itself require SELECT under RLS when the
+            // existing row belongs to another role. A plain insert instead gives
+            // a unique violation, which is an expected successful retry.
+            if (input.id && (error.code === "23505" || /duplicate key|unique constraint/i.test(error.message ?? ""))) return payload;
+            console.error("[notification] create error:", error);
             return null;
         }
-        const { data, error } = await supabase.from("notifications").insert([payload]).select().single();
-
-        if (error) {
-            console.error("[notification] create error:", error);
-            return null; // Return null on error, don't throw to prevent interrupting core workflows
-        }
-
-        return data;
+        return payload;
     } catch (error) {
+        // Notifications are best-effort; authorization or delivery failures must
+        // not report a saved consultation, lab order or nursing task as failed.
         console.error("[notification] create exception:", error);
         return null;
     }

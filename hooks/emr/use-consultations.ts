@@ -4,6 +4,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { consultationKeys, patientKeys } from "../query-keys";
 import * as CS from "@/lib/services/consultation.service";
 import type { Consultation } from "@/types/models";
+import { unwrapResult } from "@/lib/utils/service-result";
 
 const LIST_STALE = 30_000;
 const GC_TIME = 10 * 60_000;
@@ -49,7 +50,7 @@ export function useCreateConsultation() {
     const qc = useQueryClient();
 
     return useMutation({
-        mutationFn: (data: CS.CreateConsultationInput) => CS.createConsultation(data),
+        mutationFn: async (data: CS.CreateConsultationInput) => unwrapResult(await CS.createConsultationWithResult(data)),
 
         onSuccess: (consultation) => {
             qc.setQueryData(consultationKeys.detail(consultation.id), consultation);
@@ -70,8 +71,8 @@ export function useUpdateConsultation() {
     const qc = useQueryClient();
 
     return useMutation({
-        mutationFn: ({ id, updates }: { id: string; updates: Partial<Consultation> }) =>
-            CS.updateConsultation(id, updates),
+        mutationFn: async ({ id, updates }: { id: string; updates: Partial<Consultation> }) =>
+            unwrapResult(await CS.updateConsultationWithResult(id, updates)),
 
         onMutate: async ({ id, updates }) => {
             await qc.cancelQueries({ queryKey: consultationKeys.detail(id) });
