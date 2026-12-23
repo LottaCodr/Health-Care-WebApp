@@ -160,10 +160,12 @@ export const AMENDMENT_REGISTRY = {
         // where they happen to be the same person who wrote it.
         author: ["created_by", "pharmacist_id", "nurse_id"],
         patientColumn: "patient_id",
-        content: ["drug_name", "dosage", "duration", "notes"],
+        content: ["drug_name", "dosage", "duration", "notes", "route", "frequency"],
         fields: [
             { column: "drug_name", label: "Drug" },
             { column: "dosage", label: "Dosage" },
+            { column: "route", label: "Route" },
+            { column: "frequency", label: "Frequency" },
             { column: "duration", label: "Duration" },
             { column: "notes", label: "Instructions", multiline: true },
         ],

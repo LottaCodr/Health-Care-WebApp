@@ -19,7 +19,7 @@ const safeDecode = (s) => {
     try { return decodeURIComponent(s); } catch { return s; }
 };
 
-export function createMockSupabase({ staff, patients, tables = {} }) {
+export function createMockSupabase({ staff, patients, tables = {}, rpc = {} }) {
     const requests = [];
     /** Tables whose reads/writes should be refused — simulates RLS drift / a bad grant. */
     const rejected = new Set();
@@ -218,6 +218,27 @@ export function createMockSupabase({ staff, patients, tables = {} }) {
             return;
         }
 
+        // ── PostgREST RPC (optional handler for service-level checks) ────────
+        const rpcMatch = /^\/rest\/v1\/rpc\/([\w]+)$/.exec(url.pathname);
+        if (rpcMatch) {
+            let body = "";
+            req.on("data", (chunk) => (body += chunk));
+            req.on("end", async () => {
+                let parsed = null;
+                try { parsed = body ? JSON.parse(body) : null; } catch { parsed = null; }
+                const handler = rpc[rpcMatch[1]];
+                if (!handler) return send(404, { code: "PGRST202", message: `Function public.${rpcMatch[1]} does not exist` });
+                try {
+                    const result = await handler(parsed, { staff: staff[activeStaffIndex], requests });
+                    if (result && typeof result === "object" && "error" in result) return send(result.status ?? 400, result.error);
+                    return send(200, result ?? []);
+                } catch (error) {
+                    return send(400, { code: error?.code ?? "P0001", message: error?.message ?? "RPC failed" });
+                }
+            });
+            return;
+        }
+
         // ── PostgREST ────────────────────────────────────────────────────────
         const rest = /^\/rest\/v1\/([\w]+)$/.exec(url.pathname);
         if (!rest) return send(404, { message: "not found" });
@@ -277,7 +298,9 @@ export function createMockSupabase({ staff, patients, tables = {} }) {
 
                 if (req.method === "POST") {
                     const items = Array.isArray(parsed) ? parsed : (parsed ? [parsed] : []);
-                    const inserted = items.map((item, idx) => ({
+                    const conflictColumn = url.searchParams.get("on_conflict");
+                    const ignoreDuplicates = prefer.includes("resolution=ignore-duplicates");
+                    const inserted = items.filter((item) => !ignoreDuplicates || !conflictColumn || !list.some((row) => row[conflictColumn] != null && row[conflictColumn] === item[conflictColumn])).map((item, idx) => ({
                         id: item.id ?? `mock-${table}-${list.length + idx + 1}`,
                         ...item,
                     }));

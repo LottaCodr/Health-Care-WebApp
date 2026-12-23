@@ -20,7 +20,7 @@ Built with **Next.js 16** (App Router), **React 19**, **Supabase**, and **Zustan
   - **Settle all** — One button pays every accumulated bill for a patient (or the whole checkout queue), while individual bills can still be settled one at a time.
   - **Auto-identified payer** — HMO / Company / Private client is detected from the patient's registration and drives the settlement method (insurer/employer vs cash/card/transfer) and claim-reference capture.
 - **Front-desk lab requests** — Front desk can order lab tests for a patient and route them to the lab (status → `sent-to-lab`, pending invoice auto-created).
-- **Doctor quick routing** — Doctors can route a patient to Lab, Radiology, Pharmacist, Front Desk (admission/billing) or Nurse *without* creating a consultation — or on top of an existing one — via the Quick Route panel.
+- **Doctor quick routing** — Doctors can route a patient to Lab, Radiology, Pharmacist, Front Desk (admission/billing) or Nurse *without* creating a consultation — or on top of an existing one — via the Quick Route panel. The Medications option also lets the doctor dispense hospital stock or prescribe for outside purchase without a pharmacist handoff; see `docs/DOCTOR_MEDICATION_FULFILLMENT.md`.
 
 ### Recent modules (in active development)
 
@@ -150,6 +150,7 @@ Open [http://localhost:3000](http://localhost:3000).
 | `npm run build` | Production build |
 | `npm run start` | Start production server |
 | `npm run lint` | ESLint |
+| `npm run check:medication` | Doctor medication fulfillment: PostgreSQL/PGlite and service workflow checks |
 | `npm run analyze` | Bundle analysis build |
 
 ### Deployment (Vercel)

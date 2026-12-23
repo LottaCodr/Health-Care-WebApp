@@ -119,13 +119,13 @@ export default function PharmacistDashboard() {
                     ) : (
                         active.map((order: any, idx: number) => {
                             const patientName     = order.patients?.name ?? "Unknown patient";
-                            const prescribedByName= order.staffs?.name ?? order.doctor_name ?? null;
+                            const prescribedByName= order.prescriber_name ?? order.staffs?.name ?? order.doctor_name ?? null;
                             const isUnreviewed    = !order.pharmacist_id;
                             const price           = Number(order.price) || 0;
                             const ago             = timeAgo(order.created_at);
 
                             return (
-                                <Link key={order.id} href={`/pharmacist/queue/patient/${order.patient_id}`}
+                                <Link key={order.id} href={`/pharmacist/queue/patient/${order.patient_id}?tab=prescriptions`}
                                     className="group block rounded-2xl border border-gray-100 bg-gray-50/50 hover:bg-white hover:border-violet-100 hover:shadow-sm transition-all overflow-hidden">
                                     <div className="flex items-start gap-3 p-4">
                                         <div className="w-7 h-7 rounded-full bg-gray-100 text-gray-500 group-hover:bg-violet-600 group-hover:text-white flex items-center justify-center text-xs font-black shrink-0 mt-0.5 transition-colors">

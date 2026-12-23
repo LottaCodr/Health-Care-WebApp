@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useAuth } from "@/context/auth-provider";
 import { useRoutePatient } from "@/hooks/emr/use-route-patient";
@@ -12,13 +12,16 @@ import {
 import { Patient } from "@/types/models";
 import type { RouteDestination, RouteLabTest } from "@/lib/services/patient-routing.service";
 import { cn } from "@/lib/utils";
+import { MedicationFulfillmentChoice, ExternalMedicationReason, MedicationInventoryHint } from "@/components/patients/medication-fulfillment-fields";
+import { medicationOrderErrors, type DoctorMedicationFulfillment } from "@/lib/utils/medication-fulfillment";
 
 // ─── Destination config ───────────────────────────────────────────────────────
 
 const DESTINATIONS: { value: RouteDestination; label: string; desc: string; icon: React.ElementType; active: string }[] = [
     { value: "lab", label: "Lab", desc: "Order tests", icon: FlaskConical, active: "border-indigo-300 bg-indigo-50" },
     { value: "radiology", label: "Radiology", desc: "Imaging", icon: Radio, active: "border-cyan-300 bg-cyan-50" },
-    { value: "pharmacist", label: "Pharmacist", desc: "Prescribe", icon: Pill, active: "border-pink-300 bg-pink-50" },
+    { value: "medication", label: "Medications", desc: "Dispense / prescribe", icon: Pill, active: "border-pink-300 bg-pink-50" },
+    { value: "pharmacist", label: "Pharmacist", desc: "Send to Pharmacy", icon: Pill, active: "border-pink-300 bg-pink-50" },
     { value: "front-desk", label: "Front Desk", desc: "Coordinate / close out", icon: Building2, active: "border-slate-300 bg-slate-100" },
     { value: "nurse", label: "Nurse", desc: "Nursing care", icon: UserCog, active: "border-teal-300 bg-teal-50" },
 ];
@@ -115,6 +118,12 @@ export default function QuickRoutePanel({ patient, consultationId }: { patient: 
     const [drugName, setDrugName] = useState("");
     const [dosage, setDosage] = useState("");
     const [duration, setDuration] = useState("");
+    const [route, setRoute] = useState("");
+    const [fulfillment, setFulfillment] = useState<DoctorMedicationFulfillment>("external");
+    const [inventoryItemId, setInventoryItemId] = useState("");
+    const [quantity, setQuantity] = useState("");
+    const [externalReason, setExternalReason] = useState("");
+    const medicationRequestKey = useRef<string | null>(null);
     const [frontDeskAction, setFrontDeskAction] = useState<"admission" | "billing">("billing");
     const [admissionType, setAdmissionType] = useState("ward");
     const [admissionUrgency, setAdmissionUrgency] = useState("routine");
@@ -142,10 +151,8 @@ export default function QuickRoutePanel({ patient, consultationId }: { patient: 
         return [...names, ...fromCatalog.filter((n) => !names.includes(n))].filter(Boolean);
     }, [catalog, scans]);
 
-    const drugOptions = useMemo(
-        () => (inventory as any[]).map((d) => d.drug_name).filter(Boolean),
-        [inventory]
-    );
+    const selectedDrug = inventory.find((drug) => drug.id === inventoryItemId);
+    const medicationMatches = inventory.filter((drug) => drug.drug_name.toLowerCase().includes(drugName.trim().toLowerCase()) || (drug.generic_name ?? "").toLowerCase().includes(drugName.trim().toLowerCase()));
 
     // When routing from an already existing consultation, link the latest one
     // so its referral record stays coherent.
@@ -157,11 +164,13 @@ export default function QuickRoutePanel({ patient, consultationId }: { patient: 
         return (active ?? list[0]).id as string | undefined;
     }, [consultationId, consultations]);
 
+    const isMedication = destination === "medication" || destination === "pharmacist";
+    const effectiveFulfillment = destination === "pharmacist" ? "pharmacy" : fulfillment;
     const canSubmit =
         !!destination &&
         (destination !== "lab" || labTests.length > 0) &&
         (destination !== "radiology" || radTests.length > 0) &&
-        (destination !== "pharmacist" || drugName.trim().length > 0) &&
+        (!isMedication || (drugName.trim().length > 0 && dosage.trim().length > 0)) &&
         (destination !== "front-desk" || frontDeskAction === "billing" || (admissionType && indication.trim()));
 
     function reset() {
@@ -173,6 +182,12 @@ export default function QuickRoutePanel({ patient, consultationId }: { patient: 
         setDrugName("");
         setDosage("");
         setDuration("");
+        setRoute("");
+        setFulfillment("external");
+        setInventoryItemId("");
+        setQuantity("");
+        setExternalReason("");
+        medicationRequestKey.current = null;
         setFrontDeskAction("billing");
         setIndication("");
         setWard("");
@@ -181,6 +196,11 @@ export default function QuickRoutePanel({ patient, consultationId }: { patient: 
     async function handleSubmit(e: React.FormEvent) {
         e.preventDefault();
         if (!destination || !canSubmit || isPending) return;
+        if (isMedication) {
+            const errors = medicationOrderErrors({ drugName, dosage, fulfillment: effectiveFulfillment, inventoryItemId, quantity: quantity.trim() ? Number(quantity) : effectiveFulfillment === "hospital" ? 1 : undefined, externalReason }, selectedDrug);
+            if (errors.length) { toast.error(errors[0], { duration: 7000 }); return; }
+            if (!medicationRequestKey.current) medicationRequestKey.current = crypto.randomUUID();
+        }
 
         const labPayload: RouteLabTest[] = labTests.map((t) => ({
             testType: t,
@@ -199,8 +219,8 @@ export default function QuickRoutePanel({ patient, consultationId }: { patient: 
                 labNotes: destination === "lab" ? notes.trim() || undefined : undefined,
                 radiologyTests: destination === "radiology" ? radPayload : undefined,
                 radiologyNotes: destination === "radiology" ? notes.trim() || undefined : undefined,
-                prescription: destination === "pharmacist"
-                    ? { drugName: drugName.trim(), dosage: dosage.trim() || undefined, duration: duration.trim() || undefined, notes: notes.trim() || undefined }
+                prescription: isMedication
+                    ? { drugName: drugName.trim(), dosage: dosage.trim(), duration: duration.trim() || undefined, route: route.trim() || undefined, notes: notes.trim() || undefined, fulfillment: effectiveFulfillment, inventoryItemId: inventoryItemId || undefined, quantity: quantity.trim() ? Number(quantity) : effectiveFulfillment === "hospital" ? 1 : undefined, externalReason: externalReason || undefined, requestKey: medicationRequestKey.current ?? undefined }
                     : undefined,
                 frontDeskAction: destination === "front-desk" ? frontDeskAction : undefined,
                 admission: destination === "front-desk" && frontDeskAction === "admission"
@@ -216,13 +236,20 @@ export default function QuickRoutePanel({ patient, consultationId }: { patient: 
             });
 
             const statusLabel = result.patientStatus.replace(/-/g, " ");
-            toast.success(
-                `Patient routed to ${destination === "front-desk" ? "Front Desk" : destination === "pharmacist" ? "Pharmacy" : destination === "radiology" ? "Radiology" : destination === "lab" ? "Lab" : "Nurse"} — status “${statusLabel}”.` +
-                (result.labRequestsCreated ? ` ${result.labRequestsCreated} lab request(s) created.` : "") +
-                (result.radiologyRequestsCreated ? ` ${result.radiologyRequestsCreated} imaging request(s) created.` : "") +
-                (result.prescriptionCreated ? " Prescription sent to the pharmacist queue." : "") +
-                (result.admissionCreated ? " Admission record created." : "")
-            );
+            if (isMedication) {
+                toast.success(result.medicationFulfillment === "hospital"
+                    ? `Medication dispensed here; a bill is created only if priced. Patient status: ${statusLabel}.`
+                    : result.medicationFulfillment === "pharmacy"
+                        ? `Patient routed to Pharmacy — the pharmacist can dispense this prescription. Patient status: ${statusLabel}.`
+                        : `External prescription saved — no hospital bill or pharmacy queue. Patient status: ${statusLabel}.`);
+            } else {
+                toast.success(
+                    `Patient routed to ${destination === "front-desk" ? "Front Desk" : destination === "radiology" ? "Radiology" : destination === "lab" ? "Lab" : "Nurse"} — status “${statusLabel}”.` +
+                    (result.labRequestsCreated ? ` ${result.labRequestsCreated} lab request(s) created.` : "") +
+                    (result.radiologyRequestsCreated ? ` ${result.radiologyRequestsCreated} imaging request(s) created.` : "") +
+                    (result.admissionCreated ? " Admission record created." : "")
+                );
+            }
             reset();
         } catch (err: any) {
             toast.error(err?.message ?? "Failed to route the patient.");
@@ -243,7 +270,7 @@ export default function QuickRoutePanel({ patient, consultationId }: { patient: 
 
             <form onSubmit={handleSubmit} className="space-y-3">
                 {/* Destination chips */}
-                <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
+                <div className="grid grid-cols-3 lg:grid-cols-6 gap-2">
                     {DESTINATIONS.map((d) => {
                         const Icon = d.icon;
                         const active = destination === d.value;
@@ -343,30 +370,52 @@ export default function QuickRoutePanel({ patient, consultationId }: { patient: 
                     </div>
                 )}
 
-                {/* Pharmacist */}
-                {destination === "pharmacist" && (
+                {/* Medication — explicit pharmacist handoff or doctor handling */}
+                {isMedication && (
                     <div className="rounded-xl border border-pink-200 bg-white p-3 space-y-2.5">
-                        <p className="text-[10px] font-black uppercase tracking-widest text-pink-600">Prescription (sent to pharmacist queue)</p>
+                        <p className="text-[10px] font-black uppercase tracking-widest text-pink-600">{destination === "pharmacist" ? "Prescription — send to the pharmacist" : "Medication — doctor dispensing / outside prescription / pharmacist"}</p>
+                        {destination === "medication" ? <MedicationFulfillmentChoice value={fulfillment} onChange={(value) => { setFulfillment(value); if (value === "hospital" && !quantity) setQuantity("1"); }} /> : <p className="text-xs text-pink-700 bg-pink-50 rounded-lg px-3 py-2">The patient will be routed to Pharmacy. The pharmacist will dispense and record the hospital charge if priced.</p>}
                         <div>
                             <FieldLabel>Drug name</FieldLabel>
-                            <MultiPicker options={drugOptions} selected={drugName ? [drugName] : []}
-                                onChange={(s) => setDrugName(s[s.length - 1] ?? "")} placeholder="Search drug…" />
+                            <input list="quick-medication-inventory" value={drugName} onChange={(e) => {
+                                const value = e.target.value; setDrugName(value);
+                                const matches = inventory.filter((drug) => drug.drug_name.toLowerCase() === value.trim().toLowerCase());
+                                setInventoryItemId(matches.length === 1 ? matches[0].id : "");
+                            }} placeholder={effectiveFulfillment === "pharmacy" ? "Search inventory or type a drug for Pharmacy…" : "Search inventory or type an outside drug…"} className={inputCls} />
+                            <datalist id="quick-medication-inventory">{inventory.map((drug) => <option key={drug.id} value={drug.drug_name}>{[drug.strength, drug.dosage_form, `${drug.quantity} ${drug.unit ?? "units"} in stock`].filter(Boolean).join(" · ")}</option>)}</datalist>
                         </div>
+                        {effectiveFulfillment === "hospital" && (!selectedDrug || medicationMatches.length > 1) && (
+                            <div>
+                                <FieldLabel>Confirm inventory item / strength</FieldLabel>
+                                <select value={inventoryItemId} onChange={(e) => { const drug = inventory.find((item) => item.id === e.target.value); setInventoryItemId(drug?.id ?? ""); if (drug) setDrugName(drug.drug_name); }} className={inputCls}>
+                                    <option value="">Select a stocked inventory drug</option>
+                                    {(medicationMatches.length ? medicationMatches : inventory).map((drug) => <option key={drug.id} value={drug.id}>{[drug.drug_name, drug.strength, drug.dosage_form, `${drug.quantity} ${drug.unit ?? "units"}`].filter(Boolean).join(" · ")}</option>)}
+                                </select>
+                            </div>
+                        )}
+                        {effectiveFulfillment === "hospital" && selectedDrug && <MedicationInventoryHint item={selectedDrug} quantity={Number(quantity) || 1} />}
+                        {effectiveFulfillment === "external" && <ExternalMedicationReason value={externalReason} onChange={setExternalReason} />}
                         <div className="grid grid-cols-2 gap-3">
                             <div>
-                                <FieldLabel>Dosage</FieldLabel>
+                                <FieldLabel>Dosage *</FieldLabel>
                                 <input value={dosage} onChange={(e) => setDosage(e.target.value)} placeholder="e.g. 500mg BD" className={inputCls} />
                             </div>
                             <div>
                                 <FieldLabel>Duration</FieldLabel>
                                 <input value={duration} onChange={(e) => setDuration(e.target.value)} placeholder="e.g. 5 days" className={inputCls} />
                             </div>
+                            <div>
+                                <FieldLabel>Route (optional)</FieldLabel>
+                                <input value={route} onChange={(e) => setRoute(e.target.value)} placeholder="e.g. oral" className={inputCls} />
+                            </div>
+                            <div>
+                                <FieldLabel>Quantity {effectiveFulfillment === "external" ? "to buy (optional)" : effectiveFulfillment === "pharmacy" ? "for Pharmacy (optional)" : "to dispense"}</FieldLabel>
+                                <input type="number" min="1" step="1" value={quantity} onChange={(e) => setQuantity(e.target.value)} placeholder={effectiveFulfillment === "hospital" ? "1" : "Optional"} className={inputCls} />
+                            </div>
                         </div>
                         <div>
                             <FieldLabel>Instructions</FieldLabel>
-                            <textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)}
-                                placeholder="e.g. Take after meals…"
-                                className={`${inputCls} h-auto py-2 resize-none`} />
+                            <textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="e.g. Take after meals…" className={`${inputCls} h-auto py-2 resize-none`} />
                         </div>
                     </div>
                 )}
@@ -445,8 +494,8 @@ export default function QuickRoutePanel({ patient, consultationId }: { patient: 
                 {destination && (
                     <button type="submit" disabled={!canSubmit || isPending}
                         className="w-full flex items-center justify-center gap-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold text-xs rounded-xl py-3 transition-colors">
-                        {isPending ? <><Loader2 size={14} className="animate-spin" /> Routing…</>
-                            : <><Send size={13} /> Route Patient Now</>}
+                        {isPending ? <><Loader2 size={14} className="animate-spin" /> {destination === "medication" ? "Saving medication…" : "Routing…"}</>
+                            : <><Send size={13} /> {destination === "medication" ? (effectiveFulfillment === "pharmacy" ? "Send to Pharmacist" : "Save Medication") : "Route Patient Now"}</>}
                     </button>
                 )}
             </form>

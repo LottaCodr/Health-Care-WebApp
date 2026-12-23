@@ -160,18 +160,35 @@ export interface ConsultationInput {
 // Prescription entity
 export interface Prescription {
     id: string;
-    consultationId: string;
+    consultationId?: string;
     consultation_id?: string;
-    patientId: string;
+    patientId?: string;
     patient_id?: string;
-    nurseId: string;
+    nurseId?: string;
     nurse_id?: string;
     pharmacist_id?: string;
-    medications: PrescriptionMedication[];
-    instructions: string;
-    status: "Active" | "Dispensed" | "Completed";
-    dispensed?: boolean;         // Tracks whether the prescription has been dispensed
-    createdDate: string;
+    medications?: PrescriptionMedication[];
+    instructions?: string;
+    drug_name?: string;
+    dosage?: string;
+    duration?: string;
+    frequency?: string;
+    route?: string;
+    notes?: string;
+    status: "Active" | "Dispensed" | "Completed" | string;
+    dispensed?: boolean;
+    dispensed_at?: string | null;
+    dispensed_by?: string | null;
+    fulfillment?: import("@/lib/utils/medication-fulfillment").MedicationFulfillment;
+    requested_fulfillment?: import("@/lib/utils/medication-fulfillment").MedicationFulfillment | null;
+    inventory_item_id?: string | null;
+    quantity?: number | null;
+    external_reason?: string | null;
+    request_key?: string | null;
+    created_by?: string | null;
+    doctor_id?: string | null;
+    prescriber_name?: string | null;
+    createdDate?: string;
     created_date?: string;
     created_at?: string;
     updated_at?: string;

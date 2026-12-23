@@ -5,12 +5,17 @@ export type RequestPriority = "routine" | "urgent" | "stat";
 export type AdmissionType   = "ward" | "surgical" | "icu" | "maternity" | "";
 
 export interface PrescriptionItem {
-    id:        string;   // client-only key
+    id:        string;   // client-only key and stable medication request key
     drugName:  string;
     dosage:    string;
     frequency: string;
     duration:  string;
     notes:     string;
+    route:     string;
+    fulfillment: import("@/lib/utils/medication-fulfillment").DoctorMedicationFulfillment;
+    inventoryItemId: string;
+    quantity: string;
+    externalReason: string;
 }
 
 interface ConsultationState {
@@ -76,7 +81,7 @@ interface ConsultationState {
     admissionWard:       string;
     admissionIndication: string;
     admissionNotes:      string;
-    // ── Structured prescriptions (pharmacist routing) ─────────────────────────
+    // ── Structured prescriptions (doctor dispensing / outside / pharmacist) ───
     prescriptionItems: PrescriptionItem[];
     // ── UI ───────────────────────────────────────────────────────────────────
     loading: boolean;
@@ -85,7 +90,7 @@ interface ConsultationState {
 interface ConsultationActions {
     setField:               <K extends keyof ConsultationState>(k: K, v: ConsultationState[K]) => void;
     resetForm:              () => void;
-    addPrescriptionItem:    () => void;
+    addPrescriptionItem:    (fulfillment?: import("@/lib/utils/medication-fulfillment").MedicationFulfillment) => void;
     updatePrescriptionItem: (id: string, field: keyof PrescriptionItem, value: string) => void;
     removePrescriptionItem: (id: string) => void;
 }
@@ -114,8 +119,8 @@ const initial: ConsultationState = {
     loading:             false,
 };
 
-function newRxItem(): PrescriptionItem {
-    return { id: crypto.randomUUID(), drugName: "", dosage: "", frequency: "BD", duration: "", notes: "" };
+function newRxItem(fulfillment: import("@/lib/utils/medication-fulfillment").MedicationFulfillment = "external"): PrescriptionItem {
+    return { id: crypto.randomUUID(), drugName: "", dosage: "", frequency: "BD", duration: "", notes: "", route: "", fulfillment, inventoryItemId: "", quantity: "", externalReason: "" };
 }
 
 export type ConsultationStore = ConsultationState & ConsultationActions;
@@ -128,8 +133,8 @@ export const useConsultationStore = create<ConsultationStore>()(
 
             resetForm: () => set({ ...initial }),
 
-            addPrescriptionItem: () =>
-                set(s => ({ prescriptionItems: [...s.prescriptionItems, newRxItem()] })),
+            addPrescriptionItem: (fulfillment = "external") =>
+                set(s => ({ prescriptionItems: [...s.prescriptionItems, newRxItem(fulfillment)] })),
 
             updatePrescriptionItem: (id, field, value) =>
                 set(s => ({
