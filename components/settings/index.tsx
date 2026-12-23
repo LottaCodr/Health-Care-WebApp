@@ -16,6 +16,8 @@ import { toast } from "sonner";
 import supabase from "@/utils/supabase/client";
 import { refreshNotificationPrefs } from "@/hooks/use-realtime";
 import MfaSettings from "./components/mfa-settings";
+import PasswordField, { type PasswordFieldName, type PasswordFormValues } from "./components/password-field";
+import { FieldInput, FieldLabel } from "./components/field";
 import { withTimeout, friendlyErrorMessage, isBrowserOnline } from "@/lib/utils/network";
 import { useNetworkStore } from "@/store/network-store";
 
@@ -28,7 +30,7 @@ function assertOnline(): boolean {
 }
 import {
     User, Lock, Bell, Trash2, Loader2, CheckCircle2,
-    Shield, Mail, Phone, Eye, EyeOff, AlertTriangle,
+    Shield, Mail, Phone, AlertTriangle,
     Smartphone, MonitorSmartphone,
 } from "lucide-react";
 
@@ -56,28 +58,6 @@ function CardHeader({ icon: Icon, color, bg, title, subtitle }: {
                 <p className="text-xs text-gray-400 mt-0.5">{subtitle}</p>
             </div>
         </div>
-    );
-}
-
-function FieldLabel({ children, required }: { children: React.ReactNode; required?: boolean }) {
-    return (
-        <p className="text-[10px] font-black uppercase tracking-widest text-gray-400 mb-1.5">
-            {children}{required && <span className="text-red-500 ml-0.5">*</span>}
-        </p>
-    );
-}
-
-function FieldInput({ error, ...props }: React.InputHTMLAttributes<HTMLInputElement> & { error?: boolean }) {
-    return (
-        <input
-            {...props}
-            className={`w-full h-10 px-4 rounded-xl border bg-gray-50 text-sm font-medium text-gray-900
-                placeholder:text-gray-300 transition-all
-                focus:outline-none focus:ring-2 focus:ring-blue-400/25 focus:border-blue-400 focus:bg-white
-                hover:border-gray-300 hover:bg-white
-                disabled:opacity-50 disabled:cursor-not-allowed
-                ${error ? "border-red-300 bg-red-50 focus:ring-red-400/25 focus:border-red-400" : "border-gray-200"}`}
-        />
     );
 }
 
@@ -237,14 +217,14 @@ const securitySchema = z
     });
 
 function SecuritySettings() {
-    const form = useForm<z.infer<typeof securitySchema>>({
+    const form = useForm<PasswordFormValues>({
         resolver: zodResolver(securitySchema),
         defaultValues: { currentPassword: "", newPassword: "", confirmPassword: "" },
     });
     const [loading, setLoading] = useState(false);
-    const [showFields, setShowFields] = useState<Record<string, boolean>>({});
+    const [showFields, setShowFields] = useState<Partial<Record<PasswordFieldName, boolean>>>({});
 
-    const toggle = (field: string) => setShowFields((p) => ({ ...p, [field]: !p[field] }));
+    const toggle = (field: PasswordFieldName) => setShowFields((p) => ({ ...p, [field]: !p[field] }));
 
     // Live password-strength meter
     const newPassword = useWatch({ control: form.control, name: "newPassword" });
@@ -291,26 +271,6 @@ function SecuritySettings() {
         }
     };
 
-    const PasswordField = ({ name, label, placeholder }: { name: any; label: string; placeholder: string }) => (
-        <FormField control={form.control} name={name} render={({ field, fieldState }) => (
-            <FormItem className="space-y-0">
-                <FieldLabel required>{label}</FieldLabel>
-                <FormControl>
-                    <div className="relative">
-                        <FieldInput type={showFields[name] ? "text" : "password"}
-                            placeholder={placeholder} error={!!fieldState.error} {...field}
-                            style={{ paddingRight: "2.5rem" }} />
-                        <button type="button" onClick={() => toggle(name)}
-                            className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 transition-colors">
-                            {showFields[name] ? <EyeOff size={14} /> : <Eye size={14} />}
-                        </button>
-                    </div>
-                </FormControl>
-                <FormMessage className="text-[10px] text-red-500 font-semibold mt-1" />
-            </FormItem>
-        )} />
-    );
-
     return (
         <SectionCard>
             <CardHeader icon={Lock} color="text-amber-600" bg="bg-amber-50"
@@ -318,9 +278,9 @@ function SecuritySettings() {
             <Form {...form}>
                 <form onSubmit={form.handleSubmit(onSubmit)} className="px-6 py-5 space-y-4">
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        <PasswordField name="currentPassword" label="Current Password" placeholder="Current password" />
-                        <PasswordField name="newPassword" label="New Password" placeholder="Min. 8 characters" />
-                        <PasswordField name="confirmPassword" label="Confirm Password" placeholder="Repeat new password" />
+                        <PasswordField control={form.control} name="currentPassword" label="Current Password" placeholder="Current password" visible={!!showFields.currentPassword} onToggle={toggle} />
+                        <PasswordField control={form.control} name="newPassword" label="New Password" placeholder="Min. 8 characters" visible={!!showFields.newPassword} onToggle={toggle} />
+                        <PasswordField control={form.control} name="confirmPassword" label="Confirm Password" placeholder="Repeat new password" visible={!!showFields.confirmPassword} onToggle={toggle} />
                     </div>
 
                     {/* Password strength meter */}
