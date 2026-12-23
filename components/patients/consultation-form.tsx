@@ -823,6 +823,7 @@ export default function ConsultationForm({
                         notes: labNotes || undefined,
                         status: "pending",
                         followUpAfterDischarge: labFollowUpAfterDischargeTests.includes(test),
+                        deferPatientRouting: true,
                     }))),
                 });
             }
@@ -836,6 +837,7 @@ export default function ConsultationForm({
                         testType: test,
                         priority: radPriority,
                         notes: radNotes || undefined,
+                        deferPatientRouting: true,
                     }))),
                 });
             }
@@ -893,9 +895,9 @@ export default function ConsultationForm({
 
             if (failedOrders.length > 0) {
                 const labels = failedOrders.map(result => result.label).join(", ");
-                const medicationFailure = failedOrders.find((result) => result.label === "Medications")?.error;
+                const details = failedOrders.map(result => result.error).filter(Boolean).join(" ");
                 await showAttention(
-                    `${labels} request${failedOrders.length > 1 ? "s" : ""} could not be created.${medicationFailure ? ` ${medicationFailure}` : ""} The patient remains in the Doctor queue so the missing work can be corrected. Do not submit the consultation again; use the relevant patient-service tab to add the missing request.`
+                    `${labels} request${failedOrders.length > 1 ? "s" : ""} could not be created.${details ? ` ${details}` : ""} The patient remains in the Doctor queue so the missing work can be corrected. Do not submit the consultation again; use the relevant patient-service tab to add the missing request.`
                 );
                 return;
             }

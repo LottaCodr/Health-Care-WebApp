@@ -186,8 +186,15 @@ async function enrich(rows: RadiologyRequest[]): Promise<RadiologyRequest[]> {
     const staffIds = [...new Set(rows.flatMap((r) => [r.requested_by, r.completed_by]).filter(Boolean))];
     if (!staffIds.length) return rows.map((r) => ({ ...r, billing: billingFromRow(r) }));
 
-    const { data: staff } = await sb.from("staffs").select("id, name, role").in("id", staffIds as string[]);
-    const map = Object.fromEntries((staff ?? []).map((s: any) => [s.id, s]));
+    let staff: any[] = [];
+    try {
+        const result = await sb.from("staffs").select("id, name, role").in("id", staffIds as string[]);
+        if (result.error) console.warn("[radiology] staff names could not be loaded:", result.error.message);
+        staff = result.data ?? [];
+    } catch (error) {
+        console.warn("[radiology] staff names could not be loaded:", error);
+    }
+    const map = Object.fromEntries(staff.map((s: any) => [s.id, s]));
 
     return rows.map((r) => ({
         ...r,
@@ -276,6 +283,8 @@ export interface CreateRadiologyRequestInput {
     notes?: string;
     /** Override the catalog price (NGN). Ignored when the scan is covered. */
     price?: number;
+    /** The consultation owns the final handoff; still enqueue the imaging work. */
+    deferPatientRouting?: boolean;
     /**
      * Bill the scan even though a package could cover it. Off by default:
      * charging a patient for something their prepaid package includes is the
@@ -377,7 +386,8 @@ export async function createRadiologyRequest(input: CreateRadiologyRequestInput)
     try {
         const inserted = await insertRadiologyRequest(sb, {
             visit_id: input.patientId,
-            requested_by: input.requestedBy || actor.userId,
+            requested_by: actor.role === UserRole.Admin && input.requestedBy && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.requestedBy)
+                ? input.requestedBy : actor.userId,
             test_type: `${PREFIX} ${resolved.name}`,
             priority: input.priority ?? "routine",
             notes: input.notes?.trim() || null,
@@ -454,21 +464,23 @@ export async function createRadiologyRequest(input: CreateRadiologyRequestInput)
         }
     }
 
-    // 6. Route the patient to the radiology queue. Admitted and discharged
-    //    patients keep their status — the request still lands in the queue.
-    try {
-        const { data: patient } = await sb
-            .from("patients")
-            .select("status")
-            .eq("id", input.patientId)
-            .maybeSingle();
+    // 6. A consultation owns its final handoff; standalone imaging still routes
+    //    the patient. Admitted and discharged patients always keep their status.
+    if (!input.deferPatientRouting) {
+        try {
+            const { data: patient } = await sb
+                .from("patients")
+                .select("status")
+                .eq("id", input.patientId)
+                .maybeSingle();
 
-        const KEEP = new Set(["admitted", "discharged", "awaiting-front-desk", "awaiting-payment"]);
-        if (patient && !KEEP.has(String(patient.status).toLowerCase())) {
-            await sb.from("patients").update({ status: "sent-to-radiology" }).eq("id", input.patientId);
+            const KEEP = new Set(["admitted", "discharged", "awaiting-front-desk", "awaiting-payment"]);
+            if (patient && !KEEP.has(String(patient.status).toLowerCase())) {
+                await sb.from("patients").update({ status: "sent-to-radiology" }).eq("id", input.patientId);
+            }
+        } catch (err) {
+            console.error("[radiology] patient status update error:", err);
         }
-    } catch (err) {
-        console.error("[radiology] patient status update error:", err);
     }
 
     // 7. Tell the unit.

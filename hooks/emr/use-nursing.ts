@@ -50,7 +50,11 @@ export function useCreateNursingAction() {
     const qc = useQueryClient();
 
     return useMutation({
-        mutationFn: (data: NS.CreateNursingActionInput) => NS.createNursingAction(data),
+        mutationFn: async (data: NS.CreateNursingActionInput) => {
+            const result = await NS.createNursingActionWithResult(data);
+            if (!result.ok) throw new Error(result.message);
+            return result.action;
+        },
 
         onSuccess: (action) => {
             qc.invalidateQueries({ queryKey: nursingKeys.byPatient(action.patient_id) });

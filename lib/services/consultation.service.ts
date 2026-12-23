@@ -5,6 +5,7 @@ import { Consultation, UserRole } from "@/types/models";
 import { requireStaff } from "./auth-guard";
 import { logAction } from "./audit.service";
 import { assertRecordAmendable, assertRecordDeletable } from "./record-lock";
+import type { ServiceResult } from "@/lib/utils/service-result";
 
 export interface CreateConsultationInput {
     patientId: string;
@@ -30,11 +31,13 @@ export async function createConsultation(
 ): Promise<Consultation> {
     const actor = await requireStaff([UserRole.Doctor]);
     const supabase = await createClient();
+    const doctorId = actor.role === UserRole.Admin && input.doctorId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.doctorId)
+        ? input.doctorId : actor.userId;
     const { data, error } = await supabase
         .from("consultations")
         .insert([{
             patient_id: input.patientId,
-            doctor_id: input.doctorId,
+            doctor_id: doctorId,
             symptoms: input.symptoms ?? null,
             diagnosis: input.diagnosis ?? null,
             prescriptions: input.prescriptions ?? null,
@@ -51,11 +54,50 @@ export async function createConsultation(
 
     await logAction("CONSULTATION_CREATED", "consultations", data.id, {
         patient_id: input.patientId,
-        doctor_id: input.doctorId,
+        doctor_id: doctorId,
         created_by: actor.userId,
     });
 
     return data as unknown as Consultation;
+}
+
+/** Keep actionable failures intact across the production Server Action boundary. */
+export type ConsultationMutationResult = ServiceResult<Consultation>;
+
+function consultationFailure(error: unknown, action: "saved" | "updated"): ServiceResult<never> {
+    const raw = error as { message?: string; code?: string } | null;
+    const message = raw?.message ?? "";
+    if (/^(UNAUTHORIZED:|FORBIDDEN:|STAFF_LOOKUP_FAILED:|LOCKED:)/.test(message)) {
+        return { ok: false, code: raw?.code, message };
+    }
+    console.error(`[consultation] could not be ${action}:`, error);
+    if (raw?.code === "42501" || /row-level security|permission denied/i.test(message)) {
+        return { ok: false, code: raw?.code, message: "The hospital database denied this consultation. Ask an administrator to check Doctor consultation permissions, then retry." };
+    }
+    if (raw?.code === "23503" || /foreign key/i.test(message)) {
+        return { ok: false, code: raw?.code, message: "The patient or doctor record could not be verified. Refresh the patient chart and retry." };
+    }
+    if (raw?.code === "22P02" || /invalid input syntax/i.test(message)) {
+        return { ok: false, code: raw?.code, message: "The patient or doctor ID is invalid. Refresh the patient chart and retry." };
+    }
+    if (raw?.code === "23514" || /check constraint/i.test(message)) {
+        return { ok: false, code: raw?.code, message: "The consultation contains an invalid option. Refresh the form and retry." };
+    }
+    if (raw?.code === "23502" || /not-null constraint/i.test(message)) {
+        return { ok: false, code: raw?.code, message: "A required consultation field is missing. Refresh the patient chart and retry." };
+    }
+    if (raw?.code === "PGRST204" || /schema cache/i.test(message)) {
+        return { ok: false, code: raw?.code, message: "The consultation database is missing a field. Ask an administrator to apply the consultation migrations, then retry." };
+    }
+    if (/fetch failed|network|timeout|econn/i.test(message)) {
+        return { ok: false, code: raw?.code, message: "The hospital database could not be reached. Please retry in a moment." };
+    }
+    return { ok: false, code: raw?.code, message: `The consultation could not be ${action}. Please retry; if it continues, ask an administrator to check the database.` };
+}
+
+export async function createConsultationWithResult(input: CreateConsultationInput): Promise<ConsultationMutationResult> {
+    try { return { ok: true, data: await createConsultation(input) }; }
+    catch (error) { return consultationFailure(error, "saved"); }
 }
 
 export async function getConsultationById(id: string): Promise<Consultation | null> {
@@ -165,6 +207,11 @@ export async function updateConsultation(
         throw error;
     }
     return data as unknown as Consultation;
+}
+
+export async function updateConsultationWithResult(id: string, updates: Partial<Consultation>): Promise<ConsultationMutationResult> {
+    try { return { ok: true, data: await updateConsultation(id, updates) }; }
+    catch (error) { return consultationFailure(error, "updated"); }
 }
 
 export async function deleteConsultation(id: string): Promise<void> {

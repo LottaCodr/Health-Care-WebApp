@@ -26,6 +26,8 @@ export interface CreateLabRequestInput {
     price?: number;
     /** Clinician-approved delayed result; Front Desk still requires a linked collected specimen before discharge. */
     followUpAfterDischarge?: boolean;
+    /** The consultation owns the final handoff; still enqueue the lab work. */
+    deferPatientRouting?: boolean;
 }
 
 export async function createLabRequest(
@@ -49,6 +51,8 @@ export async function createLabRequest(
         throw new Error("Specify H. pylori antibody (blood) or H. pylori antigen (stool) before ordering. They are different tests; ask the lab to configure both catalog entries with their own prices.");
     }
     const supabase = await createClient();
+    const requestedBy = actor.role === UserRole.Admin && input.requestedBy && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.requestedBy)
+        ? input.requestedBy : actor.userId;
 
     // 1. Resolve test price (from input or catalog)
     let testPrice = typeof input.price === "number" && input.price >= 0 ? input.price : 0;
@@ -80,7 +84,7 @@ export async function createLabRequest(
         .from("lab_requests")
         .insert([{
             visit_id: input.patientId,
-            requested_by: input.requestedBy ?? null,
+            requested_by: requestedBy,
             test_type: input.testType,
             priority: input.priority ?? "routine",
             notes: input.notes ?? null,
@@ -105,7 +109,7 @@ export async function createLabRequest(
             description: `Lab Test: ${input.testType}`,
             category: "lab",
             status: "pending",
-            processed_by: input.requestedBy || undefined,
+            processed_by: requestedBy,
             notes: input.notes ? `Clinical notes: ${input.notes}` : undefined,
             lab_request_id: data.id,
         });
@@ -113,35 +117,38 @@ export async function createLabRequest(
         console.error("[lab] auto-create payment failed:", payErr);
     }
 
-    // 4. Update patient status to sent-to-lab so the lab queue picks them up.
-    //    Anyone can request tests (doctor, front desk, admin…), so we route the
-    //    patient from any "walking" state. Admitted and discharged patients keep
-    //    their status — the request still lands in the lab queue.
-    try {
-        const { data: currentPatient } = await supabase
-            .from("patients")
-            .select("status")
-            .eq("id", input.patientId)
-            .maybeSingle();
-
-        const KEEP_STATUS = new Set(["admitted", "discharged", "awaiting-front-desk", "awaiting-payment"]);
-
-        if (currentPatient && !KEEP_STATUS.has(String(currentPatient.status).toLowerCase())) {
-            await supabase
+    // 4. Standalone requests route the patient; a consultation owns its final
+    //    handoff to Front Desk/Pharmacy and must not race concurrent lab orders.
+    if (!input.deferPatientRouting) {
+        try {
+            const { data: currentPatient } = await supabase
                 .from("patients")
-                .update({ status: "sent-to-lab" })
-                .eq("id", input.patientId);
+                .select("status")
+                .eq("id", input.patientId)
+                .maybeSingle();
+
+            const KEEP_STATUS = new Set(["admitted", "discharged", "awaiting-front-desk", "awaiting-payment"]);
+
+            if (currentPatient && !KEEP_STATUS.has(String(currentPatient.status).toLowerCase())) {
+                await supabase
+                    .from("patients")
+                    .update({ status: "sent-to-lab" })
+                    .eq("id", input.patientId);
+            }
+        } catch (stErr) {
+            console.error("[lab] patient status update error:", stErr);
         }
-    } catch (stErr) {
-        console.error("[lab] patient status update error:", stErr);
     }
 
-    // 5. Send notification
+    // 5. The database trigger and this fallback share the request ID, so a
+    //    notification from either path is delivered once, without SELECT access.
     await createNotification({
+        id: data.id,
         role: "LabTechnician",
         title: "New Lab Request",
         message: `A new ${input.priority === "urgent" || input.priority === "stat" ? "urgent " : ""}lab test (${input.testType}) has been requested.`,
-        type: input.priority === "stat" ? "alert" : "info"
+        type: input.priority === "stat" ? "alert" : "info",
+        link: `/lab-tech/test/${data.id}`,
     });
 
     return data as unknown as LabRequest;
@@ -162,15 +169,27 @@ export async function createLabRequestWithResult(
     try {
         return { ok: true, request: await createLabRequest(input) };
     } catch (error) {
-        const message = error instanceof Error ? error.message : "";
-        if (message.startsWith("Specify H. pylori antibody (blood) or H. pylori antigen (stool)")) {
+        const raw = error as { message?: string; code?: string } | null;
+        const message = raw?.message ?? "";
+        if (message.startsWith("Specify H. pylori antibody (blood) or H. pylori antigen (stool)") ||
+            message.startsWith("Only a clinician may approve") || message.startsWith("Urgent and STAT laboratory requests") ||
+            /^(UNAUTHORIZED:|FORBIDDEN:|STAFF_LOOKUP_FAILED:)/.test(message)) {
             return { ok: false, message };
         }
         console.error("[lab] create request failed:", error);
-        return {
-            ok: false,
-            message: "Unable to send the lab request. Please check the test details and try again.",
-        };
+        if (raw?.code === "42501" || /row-level security|permission denied/i.test(message)) {
+            return { ok: false, message: "The hospital database denied this lab order. Ask an administrator to check Lab request permissions, then retry." };
+        }
+        if (raw?.code === "23503" || /foreign key/i.test(message)) {
+            return { ok: false, message: "The patient or requesting staff record could not be verified. Refresh the patient chart and retry." };
+        }
+        if (raw?.code === "23514" || /check constraint/i.test(message)) {
+            return { ok: false, message: "The lab request contains an invalid status or option. Refresh the form and select the test again." };
+        }
+        if (raw?.code === "22P02" || /invalid input syntax/i.test(message)) {
+            return { ok: false, message: "The patient or requesting staff ID is invalid. Refresh the patient chart and retry." };
+        }
+        return { ok: false, message: "Unable to send the lab request. Please check the test details and try again." };
     }
 }
 

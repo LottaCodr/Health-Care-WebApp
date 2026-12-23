@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import { createMockSupabase, makePatients } from "./dev-harness/mock-supabase.mjs";
 
 const NURSE_ID = "11111111-2222-4333-8444-555555555555";
+const UNCACHED_NURSE_ID = "22222222-3333-4444-8555-666666666666";
 
 const patients = makePatients(5, {
     statusOf: (i: number) => (i === 0 ? "sent-to-nurse" : "registered"),
@@ -18,7 +19,10 @@ const patients = makePatients(5, {
 const TRIAGED = patients[0];
 
 const mock = createMockSupabase({
-    staff: [{ id: NURSE_ID, email: "nurse@hospital.test", role: "Nurse" }],
+    staff: [
+        { id: NURSE_ID, email: "nurse@hospital.test", role: "Nurse" },
+        { id: UNCACHED_NURSE_ID, email: "uncached-nurse@hospital.test", role: "Nurse" },
+    ],
     patients,
 });
 const port = await mock.start();
@@ -64,9 +68,12 @@ console.log(`✓ a refused read is RETURNED with its reason → "${(refused as a
 // ── 5. The staff-profile lookup failing is its own, readable failure ─────────
 // It used to collapse into "UNAUTHORIZED: You must be signed in…" — telling a
 // signed-in nurse to sign in again when the database merely hiccuped.
+// Use a fresh actor: successful staff profiles are intentionally cached for 60s.
+mock.setActiveStaff(UNCACHED_NURSE_ID);
 mock.rejectTable("staffs");
 const noStaff = await svc.lookupPatient(TRIAGED.id);
 mock.allowTable("staffs");
+mock.setActiveStaff(NURSE_ID);
 assert.equal(noStaff.ok, false);
 assert.match(String((noStaff as any).message), /could not verify your staff account|staff/i);
 assert.doesNotMatch(String((noStaff as any).message), /must be signed in/i);
